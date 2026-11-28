@@ -86,7 +86,7 @@ export async function GET(
       const value = resolved.response.headers.get(name);
       if (value !== null) headers.set(name, value);
     }
-    if (download) {
+    if (download && resolved.response.status !== 416) {
       headers.set(
         "Content-Disposition",
         `attachment; filename="narra-h3-${job.h3JobId}.${kind === "poster" ? "webp" : "mp4"}"`,
