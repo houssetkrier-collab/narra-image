@@ -32,6 +32,13 @@ import {
 } from "@/lib/h3-video/prompt-assist-shared";
 import { cn } from "@/lib/utils";
 
+type UserApiLocalConfig = {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  systemPrompt: string;
+};
+
 export type UploadedAssetItem = {
   ref: string;
   name: string;
@@ -129,23 +136,26 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
     const [userApiBaseUrl, setUserApiBaseUrl] = useState("");
     const [userApiModel, setUserApiModel] = useState("");
     const [userApiKey, setUserApiKey] = useState("");
+    const [userSystemPrompt, setUserSystemPrompt] = useState("");
+    const [customSystemPromptOpen, setCustomSystemPromptOpen] = useState(false);
 
     useEffect(() => {
       try {
         const raw = window.localStorage.getItem(USER_API_STORAGE_KEY);
         if (!raw) return;
-        const parsed = JSON.parse(raw) as { baseUrl?: string; model?: string; apiKey?: string };
+        const parsed = JSON.parse(raw) as Partial<UserApiLocalConfig>;
         if (typeof parsed.baseUrl === "string") setUserApiBaseUrl(parsed.baseUrl);
         if (typeof parsed.model === "string") setUserApiModel(parsed.model);
         if (typeof parsed.apiKey === "string") setUserApiKey(parsed.apiKey);
+        if (typeof parsed.systemPrompt === "string") setUserSystemPrompt(parsed.systemPrompt);
       } catch {
         // Ignore unavailable or malformed localStorage
       }
     }, []);
 
-    function persistUserApiLocal(next: { baseUrl: string; model: string; apiKey: string }) {
+    function persistUserApiLocal(next: UserApiLocalConfig) {
       try {
-        if (!next.baseUrl.trim() && !next.model.trim() && !next.apiKey.trim()) {
+        if (!next.baseUrl.trim() && !next.model.trim() && !next.apiKey.trim() && !next.systemPrompt.trim()) {
           window.localStorage.removeItem(USER_API_STORAGE_KEY);
         } else {
           window.localStorage.setItem(USER_API_STORAGE_KEY, JSON.stringify(next));
@@ -155,6 +165,13 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
       }
     }
 
+    const localUserApi: UserApiLocalConfig = {
+      baseUrl: userApiBaseUrl,
+      model: userApiModel,
+      apiKey: userApiKey,
+      systemPrompt: userSystemPrompt,
+    };
+    const hasCustomSystemPrompt = Boolean(userSystemPrompt.trim());
     const userApiReady = Boolean(
       userApiBaseUrl.trim() && userApiModel.trim() && userApiKey.trim(),
     );
@@ -163,8 +180,14 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
           baseUrl: userApiBaseUrl.trim(),
           model: userApiModel.trim(),
           apiKey: userApiKey.trim(),
+          systemPrompt: userSystemPrompt.trim() || undefined,
         }
       : undefined;
+
+    function updateUserSystemPrompt(value: string) {
+      setUserSystemPrompt(value);
+      persistUserApiLocal({ ...localUserApi, systemPrompt: value });
+    }
 
     async function handleTestUserApi() {
       setAssistError(null);
@@ -173,6 +196,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
         setAssistError("请先完整填写你自己的 API Base URL、模型名与 API Key");
         return;
       }
+      const { baseUrl, model, apiKey } = activeUserApi;
       setAssistLoading("test");
       try {
         const response = await fetch("/api/video/prompt-assist", {
@@ -180,7 +204,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "test",
-            userApi: activeUserApi,
+            userApi: { baseUrl, model, apiKey },
           }),
         });
         const result = (await response.json().catch(() => ({}))) as {
@@ -657,7 +681,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                     onChange={(e) => {
                       const val = e.target.value;
                       setUserApiBaseUrl(val);
-                      persistUserApiLocal({ baseUrl: val, model: userApiModel, apiKey: userApiKey });
+                      persistUserApiLocal({ ...localUserApi, baseUrl: val });
                     }}
                     placeholder="HTTPS Base URL，如 https://api.deepseek.com/v1"
                     className="w-full rounded-md border border-[var(--line)] bg-white px-2 py-1 font-mono text-[11px] text-[var(--ink)] outline-none focus:border-[var(--accent)]"
@@ -669,7 +693,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                       onChange={(e) => {
                         const val = e.target.value;
                         setUserApiModel(val);
-                        persistUserApiLocal({ baseUrl: userApiBaseUrl, model: val, apiKey: userApiKey });
+                        persistUserApiLocal({ ...localUserApi, model: val });
                       }}
                       placeholder="模型名，如 deepseek-chat"
                       className="w-full rounded-md border border-[var(--line)] bg-white px-2 py-1 font-mono text-[11px] text-[var(--ink)] outline-none focus:border-[var(--accent)]"
@@ -680,7 +704,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                       onChange={(e) => {
                         const val = e.target.value;
                         setUserApiKey(val);
-                        persistUserApiLocal({ baseUrl: userApiBaseUrl, model: userApiModel, apiKey: val });
+                        persistUserApiLocal({ ...localUserApi, apiKey: val });
                       }}
                       placeholder="API Key (sk-...)"
                       className="w-full rounded-md border border-[var(--line)] bg-white px-2 py-1 font-mono text-[11px] text-[var(--ink)] outline-none focus:border-[var(--accent)]"
@@ -704,15 +728,16 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                     >
                       {assistLoading === "test" ? "测试中…" : "测试连接"}
                     </button>
-                    {(userApiBaseUrl || userApiModel || userApiKey) ? (
+                    {(userApiBaseUrl || userApiModel || userApiKey || userSystemPrompt) ? (
                       <button
                         type="button"
                         onClick={() => {
                           setUserApiBaseUrl("");
                           setUserApiModel("");
                           setUserApiKey("");
+                          setUserSystemPrompt("");
                           setAssistNotice(null);
-                          persistUserApiLocal({ baseUrl: "", model: "", apiKey: "" });
+                          persistUserApiLocal({ baseUrl: "", model: "", apiKey: "", systemPrompt: "" });
                         }}
                         className="text-[var(--ink-soft)] hover:text-rose-600"
                       >
@@ -724,6 +749,58 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                 {assistNotice ? (
                   <p className="mt-1 text-[10px] font-medium text-emerald-700">{assistNotice}</p>
                 ) : null}
+                <div className="mt-2 border-t border-[var(--line)] pt-1">
+                  <button
+                    type="button"
+                    aria-expanded={customSystemPromptOpen}
+                    onClick={() => setCustomSystemPromptOpen((open) => !open)}
+                    className="flex min-h-8 w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md text-left text-[11px] font-semibold text-[var(--ink)] hover:text-[var(--accent)]"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {customSystemPromptOpen ? (
+                        <ChevronUp aria-hidden="true" className="size-3 shrink-0" />
+                      ) : (
+                        <ChevronDown aria-hidden="true" className="size-3 shrink-0" />
+                      )}
+                      自定义 System Prompt（选填）
+                    </span>
+                    <span
+                      className={cn(
+                        "rounded-full px-2 py-0.5 text-[10px] font-medium",
+                        hasCustomSystemPrompt
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-[var(--line)]/35 text-[var(--ink-soft)]",
+                      )}
+                    >
+                      {hasCustomSystemPrompt ? "已自定义" : "当前用默认模板"}
+                    </span>
+                  </button>
+                  {customSystemPromptOpen ? (
+                    <div className="mt-1 grid gap-1">
+                      <textarea
+                        aria-label="自定义 System Prompt（选填）"
+                        rows={3}
+                        maxLength={8000}
+                        value={userSystemPrompt}
+                        onChange={(e) => updateUserSystemPrompt(e.target.value)}
+                        placeholder="留空使用默认 MiniMax H3 导演模板；填写后仅保存在本地浏览器 localStorage，后台不收录，请求时覆盖默认基础导演指令（仍会自动保留 H3 分镜格式与素材标签对齐）。"
+                        className="w-full resize-y rounded-md border border-[var(--line)] bg-white px-2 py-1.5 text-[11px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--accent)]"
+                      />
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-soft)]">
+                        <span className="tabular-nums">{userSystemPrompt.length}/8000</span>
+                        {userSystemPrompt ? (
+                          <button
+                            type="button"
+                            onClick={() => updateUserSystemPrompt("")}
+                            className="font-semibold text-[var(--accent)] hover:underline"
+                          >
+                            恢复默认
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
               </div>
 
               <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">

@@ -187,6 +187,31 @@ describe("H3 video prompt-assist message builder", () => {
     expect(system.content).toContain("CUSTOM_DIRECTOR_RULES_V1");
     expect(system.content).not.toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);
   });
+
+  it("replaces only the base director prompt in adult mode and falls back for blank overrides", () => {
+    const input = {
+      ...baseInput,
+      nsfw: true,
+      assetCounts: { ...baseInput.assetCounts, images: 1 },
+    };
+    const customPrompt = "Favor wide compositions and practical lighting.";
+    const defaultMessages = buildPromptAssistMessages(input);
+    const [system, user] = buildPromptAssistMessages(input, ` \n${customPrompt}\n `);
+
+    expect(defaultMessages[0].content).toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);
+    expect(system.content).toBe(
+      defaultMessages[0].content.replace(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT, customPrompt),
+    );
+    expect(system.content).toContain("Ref2VA, 6 Sections");
+    expect(system.content).toContain("(@图片1)");
+    expect(system.content).toContain(`\n\n${adultModeHeading}\n`);
+    expect(system.content).toContain("Strictly consenting adult characters (18+) only");
+    expect(user).toEqual(defaultMessages[1]);
+
+    for (const blankPrompt of ["", " \n\t "]) {
+      expect(buildPromptAssistMessages(input, blankPrompt)).toEqual(defaultMessages);
+    }
+  });
 });
 
 describe("H3 video prompt-assist API client", () => {

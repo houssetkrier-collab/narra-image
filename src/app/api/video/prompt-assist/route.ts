@@ -20,6 +20,7 @@ const userApiSchema = z
     baseUrl: z.string().trim().url("请输入合法的 API Base URL").max(512),
     apiKey: z.string().trim().min(1, "请填写 API Key").max(512),
     model: z.string().trim().min(1, "请填写模型名称").max(128),
+    systemPrompt: z.string().max(8000).optional(),
   })
   .optional();
 
@@ -77,7 +78,7 @@ export async function POST(request: Request) {
         baseUrl: body.userApi.baseUrl,
         apiKey: body.userApi.apiKey,
         model: body.userApi.model,
-        systemPrompt: config.promptAssist?.systemPrompt ?? "",
+        systemPrompt: body.userApi.systemPrompt?.trim() || config.promptAssist?.systemPrompt || "",
       };
     } else if (config.promptAssist && (config.promptAssistEnabled || isAdmin)) {
       activeConfig = config.promptAssist;
