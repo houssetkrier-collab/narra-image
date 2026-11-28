@@ -6,7 +6,8 @@ export type H3PromptStyleId =
   | "anime"
   | "action"
   | "commercial"
-  | "documentary";
+  | "documentary"
+  | "sensual";
 
 export const H3_PROMPT_STYLE_OPTIONS: Array<{ id: H3PromptStyleId; label: string }> = [
   { id: "cinematic", label: "电影质感" },
@@ -15,6 +16,7 @@ export const H3_PROMPT_STYLE_OPTIONS: Array<{ id: H3PromptStyleId; label: string
   { id: "action", label: "动作打戏" },
   { id: "commercial", label: "商业广告" },
   { id: "documentary", label: "纪实写实" },
+  { id: "sensual", label: "性感氛围" },
 ];
 
 export const H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT = `You are a senior MiniMax H3 (Hailuo H3) multimodal video director and prompt compiler.

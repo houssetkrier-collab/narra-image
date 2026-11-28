@@ -80,6 +80,71 @@ describe("H3 video prompt-assist URL normalization & rate limit", () => {
 });
 
 describe("H3 video prompt-assist message builder", () => {
+  const adultModeHeading = "【18+ Adult / NSFW Creative Mode】";
+
+  it("defaults to standard direction even with the sensual style", () => {
+    const input: H3PromptAssistInput = { ...baseInput, style: "sensual" };
+    const standardMessages = buildPromptAssistMessages(input);
+
+    expect(buildPromptAssistMessages({ ...input, nsfw: false })).toEqual(standardMessages);
+    for (const { content } of standardMessages) {
+      expect(content).not.toContain(adultModeHeading);
+      expect(content).not.toContain("创作分级");
+    }
+  });
+
+  it.each([
+    {
+      name: "official 3-section base mode",
+      format: "h3_official",
+      images: 0,
+      formatRules: [
+        "T2VA, 3 Core Sections",
+        "integrated_multimodal_description:",
+        "strictly increasing timestamps",
+        "<d>[Chinese] ...</d>",
+      ],
+    },
+    {
+      name: "official 6-section reference mode",
+      format: "h3_official",
+      images: 1,
+      formatRules: [
+        "Ref2VA, 6 Sections",
+        "subject_definitions:",
+        "Keep all shot cut timestamps strictly increasing",
+        "<d>[Chinese] ...</d>",
+        "(@图片1)",
+      ],
+    },
+    {
+      name: "Chinese storyboard",
+      format: "cn_storyboard",
+      images: 1,
+      formatRules: ["中文导演分镜提示词", "按 15 秒精确切分时间轴镜头", "（@图片1）"],
+    },
+  ] as const)("adds adult direction while preserving $name", ({ format, images, formatRules }) => {
+    const input: H3PromptAssistInput = {
+      ...baseInput,
+      format,
+      style: "sensual",
+      assetCounts: { ...baseInput.assetCounts, images },
+    };
+    const [standardSystem] = buildPromptAssistMessages(input);
+    const [system, user] = buildPromptAssistMessages({ ...input, nsfw: true });
+
+    for (const rule of formatRules) {
+      expect(standardSystem.content).toContain(rule);
+    }
+    expect(system.content.startsWith(`${standardSystem.content}\n\n${adultModeHeading}\n`)).toBe(true);
+    expect(system.content).toContain("Strictly consenting adult characters (18+) only");
+    expect(system.content).toContain("Never depict minors or non-consensual content.");
+    expect(user.content).toMatch(/风格倾向：性感氛围：[^\n]*慢推镜[^\n]*\n创作分级：18\+ 成人向模式/);
+    if (images > 0) {
+      expect(user.content).toContain("参考图 1 张：@图片1");
+    }
+  });
+
   it("routes 0-reference h3_official requests to Official Base 3-section format", () => {
     const [system, user] = buildPromptAssistMessages(baseInput);
     expect(system.content).toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);

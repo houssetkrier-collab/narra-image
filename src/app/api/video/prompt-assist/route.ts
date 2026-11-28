@@ -30,8 +30,9 @@ const promptAssistSchema = z.object({
   stage: z.enum(["direct", "script", "compile"]).default("direct"),
   format: z.enum(["h3_official", "cn_storyboard"]).default("h3_official"),
   style: z
-    .enum(["cinematic", "short_drama", "anime", "action", "commercial", "documentary"])
+    .enum(["cinematic", "short_drama", "anime", "action", "commercial", "documentary", "sensual"])
     .default("cinematic"),
+  nsfw: z.boolean().default(false),
   modeName: z.string().trim().min(1).max(64).default("standard"),
   currentPrompt: z.string().max(4000).optional(),
   draftScript: z.string().max(4000).optional(),
@@ -115,6 +116,7 @@ export async function POST(request: Request) {
         stage: body.stage,
         format: body.format,
         style: body.style,
+        nsfw: body.nsfw,
         modeName: preset.name,
         modeLabel: preset.label,
         presetFamily: preset.family,

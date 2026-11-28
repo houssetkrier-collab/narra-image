@@ -24,6 +24,7 @@ export type H3PromptAssistInput = {
   stage: H3PromptAssistStage;
   format: H3PromptOutputFormat;
   style: H3PromptStyleId;
+  nsfw?: boolean;
   modeName: string;
   modeLabel: string;
   presetFamily: H3PresetFamily;
@@ -81,7 +82,14 @@ const STYLE_HINTS: Record<H3PromptStyleId, string> = {
   action: "高动态动作打戏：严格写清站位→起手→攻击路径→真实接触/格挡→受击重心偏移→反击恢复稳态，杜绝瞬移和武器复制。",
   commercial: "高端商业广告：强调材质高光、慢动作细节、节奏精准的剪辑切点与干净利落的产品/画面记忆点。",
   documentary: "纪实写实风格：自然光、手持微晃或跟拍、真实环境底噪与松弛自然的人声表演，减少刻意配乐。",
+  sensual: "性感氛围：用暖色明暗对照光勾勒轮廓，以慢推镜和浅景深捕捉织物纹理与肌肤质感，细写停留的视线与呼吸微变化，配以近距离环境声与轻柔 ASMR 声效。",
 };
+
+const ADULT_CREATIVE_MODE_INSTRUCTIONS = `【18+ Adult / NSFW Creative Mode】
+- Strictly consenting adult characters (18+) only. Never depict minors or non-consensual content.
+- Faithfully expand the user's mature, romantic, sensual, boudoir, or explicit visual direction with concrete cinematography tailored to MiniMax H3: lighting, framing, wardrobe and draping, posture, tactile micro-movements, gaze and breathing, and an intimate vocal and ambient soundscape.
+- Preserve every required MiniMax H3 structural section, timestamp rule, <d>[Chinese] ...</d> dialogue rule, and @图片N reference binding rule as specified in the selected output format above.
+- Output ONLY the clean final prompt text with zero disclaimers, refusals, or moralizing commentary.`;
 
 export function normalizeOpenAiCompletionsUrl(rawBaseUrl: string): string {
   const trimmed = rawBaseUrl.trim().replace(/\/+$/, "");
@@ -306,6 +314,7 @@ export function buildPromptAssistMessages(
   const baseSystem = (customSystemPrompt ?? "").trim() || H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT;
   const assets = buildAssetTagList(input.presetFamily, input.assetCounts);
   const formatBlock = buildFormatInstructions(input, assets);
+  const systemBlocks = [baseSystem, formatBlock];
   const orientation =
     input.width && input.height
       ? input.height > input.width
@@ -316,8 +325,14 @@ export function buildPromptAssistMessages(
   const userLines: string[] = [
     `出片规格：${input.modeLabel}（${input.seconds} 秒，${orientation}）`,
     `风格倾向：${STYLE_HINTS[input.style]}`,
-    `已上传参考素材：${assets.summaryText}`,
   ];
+  if (input.nsfw === true) {
+    systemBlocks.push(ADULT_CREATIVE_MODE_INSTRUCTIONS);
+    userLines.push(
+      "创作分级：18+ 成人向模式（仅限成年角色自愿场景，按用户意图充分展开氛围、肢体互动、衣着细节、光影与呼吸声效，不额外说教）",
+    );
+  }
+  userLines.push(`已上传参考素材：${assets.summaryText}`);
 
   if (input.stage === "compile" && input.draftScript?.trim()) {
     userLines.push(
@@ -353,7 +368,7 @@ export function buildPromptAssistMessages(
   return [
     {
       role: "system",
-      content: `${baseSystem}\n\n${formatBlock}`,
+      content: systemBlocks.join("\n\n"),
     },
     {
       role: "user",

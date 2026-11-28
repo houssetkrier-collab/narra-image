@@ -120,6 +120,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
     const [assistIdea, setAssistIdea] = useState("");
     const [assistStyle, setAssistStyle] = useState<H3PromptStyleId>("cinematic");
     const [assistFormat, setAssistFormat] = useState<H3PromptOutputFormat>("h3_official");
+    const [assistNsfw, setAssistNsfw] = useState(false);
     const [assistLoading, setAssistLoading] = useState<H3PromptAssistStage | "test" | null>(null);
     const [assistError, setAssistError] = useState<string | null>(null);
     const [assistNotice, setAssistNotice] = useState<string | null>(null);
@@ -230,6 +231,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
             stage,
             format: assistFormat,
             style: assistStyle,
+            nsfw: assistNsfw,
             modeName: selectedPreset.name,
             currentPrompt: useMainPrompt ? effectivePrompt : undefined,
             draftScript: stage === "compile" ? draftScript : undefined,
@@ -579,7 +581,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
             <label className="text-xs font-semibold text-[var(--ink-soft)]">
               画面与剧情描述
             </label>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {previousPrompt !== null ? (
                 <button
                   type="button"
@@ -610,6 +612,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                   </button>
                   <button
                     type="button"
+                    aria-expanded={assistOpen}
                     onClick={() => setAssistOpen((prev) => !prev)}
                     className={cn(
                       "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition",
@@ -620,6 +623,11 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                   >
                     <Wand2 className="size-3" />
                     导演设置
+                    {assistNsfw ? (
+                      <span className="rounded-full bg-rose-100 px-1.5 text-[10px] font-semibold text-rose-700">
+                        18+
+                      </span>
+                    ) : null}
                   </button>
                 </>
               ) : null}
@@ -722,33 +730,59 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                 <span className="text-[11px] font-semibold text-[var(--ink)]">
                   AI 导演写词（自动对齐 {selectedPreset.defaultSeconds}s 与已传素材）
                 </span>
-                <div className="inline-flex rounded-full border border-[var(--line)] bg-white p-0.5 text-[10px] font-semibold">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="inline-flex rounded-full border border-[var(--line)] bg-white p-0.5 text-[10px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setAssistFormat("h3_official")}
+                      className={cn(
+                        "rounded-full px-2 py-0.5 transition",
+                        assistFormat === "h3_official"
+                          ? "bg-[#5a4a3b] text-white"
+                          : "text-[var(--ink-soft)] hover:text-[var(--ink)]",
+                      )}
+                    >
+                      官方 H3 结构
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssistFormat("cn_storyboard")}
+                      className={cn(
+                        "rounded-full px-2 py-0.5 transition",
+                        assistFormat === "cn_storyboard"
+                          ? "bg-[#5a4a3b] text-white"
+                          : "text-[var(--ink-soft)] hover:text-[var(--ink)]",
+                      )}
+                    >
+                      中文分镜
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setAssistFormat("h3_official")}
-                    className={cn(
-                      "rounded-full px-2 py-0.5 transition",
-                      assistFormat === "h3_official"
-                        ? "bg-[#5a4a3b] text-white"
-                        : "text-[var(--ink-soft)] hover:text-[var(--ink)]",
-                    )}
+                    aria-label="18+ 成人向扩写"
+                    aria-pressed={assistNsfw}
+                    onClick={() => setAssistNsfw((prev) => !prev)}
+                    className="group inline-flex min-h-11 items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                   >
-                    官方 H3 结构
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAssistFormat("cn_storyboard")}
-                    className={cn(
-                      "rounded-full px-2 py-0.5 transition",
-                      assistFormat === "cn_storyboard"
-                        ? "bg-[#5a4a3b] text-white"
-                        : "text-[var(--ink-soft)] hover:text-[var(--ink)]",
-                    )}
-                  >
-                    中文分镜
+                    <span
+                      className={cn(
+                        "whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-semibold transition",
+                        assistNsfw
+                          ? "border-rose-400 bg-rose-50 text-rose-700"
+                          : "border-[var(--line)] bg-white text-[var(--ink-soft)] group-hover:border-[var(--accent)] group-hover:text-[var(--ink)]",
+                      )}
+                    >
+                      {assistNsfw ? "18+ NSFW 已开启" : "18+ 成人向"}
+                    </span>
                   </button>
                 </div>
               </div>
+
+              {assistNsfw ? (
+                <p className="mb-2 text-[11px] leading-relaxed text-rose-700">
+                  已开启 18+ 成人向扩写（仅限成年人合规创作；实际输出尺度由你接入的 API 模型策略决定）。
+                </p>
+              ) : null}
 
               <div className="mb-2 flex flex-wrap gap-1">
                 {H3_PROMPT_STYLE_OPTIONS.map((item) => (
