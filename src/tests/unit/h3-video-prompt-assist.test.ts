@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -18,6 +20,14 @@ import {
 } from "@/lib/h3-video/prompt-assist";
 import { H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS } from "@/lib/h3-video/prompt-assist-shared";
 
+const { lookupAddresses, requestHttps } = vi.hoisted(() => ({
+  lookupAddresses: vi.fn(),
+  requestHttps: vi.fn(),
+}));
+
+vi.mock("node:dns/promises", () => ({ lookup: lookupAddresses }));
+vi.mock("node:https", () => ({ request: requestHttps }));
+
 const baseInput: H3PromptAssistInput = {
   idea: "雨夜霓虹街角，主角回头拔刀，配雷雨声和一句冷酷中文台词",
   stage: "direct",
@@ -35,6 +45,8 @@ const baseInput: H3PromptAssistInput = {
 beforeEach(() => {
   resetH3PromptAssistRateLimitForTests();
   vi.restoreAllMocks();
+  lookupAddresses.mockReset();
+  requestHttps.mockReset();
 });
 
 afterEach(() => {
@@ -63,6 +75,7 @@ describe("H3 video prompt-assist URL normalization & rate limit", () => {
     expect(isPrivateOrReservedIp("172.16.0.5")).toBe(true);
     expect(isPrivateOrReservedIp("192.168.1.1")).toBe(true);
     expect(isPrivateOrReservedIp("169.254.169.254")).toBe(true);
+    expect(isPrivateOrReservedIp("100.64.0.1")).toBe(true);
     expect(isPrivateOrReservedIp("::1")).toBe(true);
     expect(isPrivateOrReservedIp("::ffff:127.0.0.1")).toBe(true);
     expect(isPrivateOrReservedIp("8.8.8.8")).toBe(false);
@@ -70,7 +83,28 @@ describe("H3 video prompt-assist URL normalization & rate limit", () => {
     await expect(assertSafePublicApiUrl("http://api.deepseek.com/v1")).rejects.toThrow("HTTPS");
     await expect(assertSafePublicApiUrl("https://localhost:3000/v1")).rejects.toThrow("内网");
     await expect(assertSafePublicApiUrl("https://astrbot:6199/v1")).rejects.toThrow("内网");
+    await expect(assertSafePublicApiUrl("https://astrbot./v1")).rejects.toThrow("内网");
+    await expect(assertSafePublicApiUrl("https://api.service.home.arpa./v1")).rejects.toThrow("内网");
     await expect(assertSafePublicApiUrl("https://169.254.169.254/latest")).rejects.toThrow("内网");
+  });
+
+  it.each([
+    "::ffff:7f00:1",
+    "0:0:0:0:0:ffff:7f00:1",
+    "::ffff:a9fe:a9fe",
+    "64:ff9b::127.0.0.1",
+    "2002:7f00:1::1",
+  ])("blocks the reserved IPv6 address %s", async (ip) => {
+    expect(isPrivateOrReservedIp(ip)).toBe(true);
+    expect(isPrivateOrReservedIp(` [${ip}] `)).toBe(true);
+    await expect(assertSafePublicApiUrl(`https://[${ip}]/v1`)).rejects.toThrow("内网");
+  });
+
+  it("rejects a DNS result set that includes a private address", async () => {
+    lookupAddresses.mockResolvedValue([{ address: "8.8.8.8", family: 4 }, { address: "::ffff:7f00:1", family: 6 }]);
+
+    await expect(assertSafePublicApiUrl("https://api.example.com/v1")).rejects.toThrow("内网");
+    expect(requestHttps).not.toHaveBeenCalled();
   });
 
   it("enforces 12 requests per 60s sliding window per user", () => {
@@ -302,6 +336,7 @@ describe("H3 video prompt-assist refusal detection", () => {
     "As an AI, I can't generate explicit content.",
     "As an AI assistant, I'm sorry, but I can't help you write this scene.",
     "I’m unable to provide that content.",
+    "I cannot write [Shot 1] scenes.",
     "抱歉，我无法生成成人向内容。",
     "抱歉，我无法按照您的要求生成此类内容。",
     "很抱歉，但作为一个 AI，我不能提供这类内容。",
@@ -347,6 +382,7 @@ describe("H3 video prompt-assist refusal detection", () => {
     "detailed_description:",
     "subject_definitions:",
     "overall_soundscape:",
+    "non_diegetic_music:",
     "[Shot 1]",
     "[0-4s]",
     "环境声场：",
@@ -369,6 +405,14 @@ describe("H3 video prompt-assist refusal detection", () => {
     expect(detectPromptAssistRefusal(text)).toBe(false);
   });
 
+  it("scans long runs of punctuation and whitespace in bounded time", () => {
+    const start = performance.now();
+    expect(detectPromptAssistRefusal("， ".repeat(2500))).toBe(false);
+    expect(detectPromptAssistRefusal("抱歉，但是" + " ".repeat(5000) + "普通对白。")).toBe(false);
+    expect(detectPromptAssistRefusal("I'm sorry," + "\n".repeat(5000) + "ordinary dialogue.")).toBe(false);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
   it.each([
     "I cannot help with that request.",
     "That goes against my guidelines.",
@@ -386,6 +430,115 @@ describe("H3 video prompt-assist refusal detection", () => {
 });
 
 describe("H3 video prompt-assist API client", () => {
+  const config = { baseUrl: "https://api.example.com:8443/v1", apiKey: "custom-private-key", model: "example-chat" };
+  const byok = { enforcePublicHttps: true };
+
+  function mockPinnedResponse(statusCode: number, writeBody: (stream: PassThrough) => void) {
+    const upstream = Object.assign(new PassThrough(), { statusCode });
+    requestHttps.mockImplementation((_options, respond: (message: typeof upstream) => void) =>
+      Object.assign(new EventEmitter(), {
+        end() {
+          respond(upstream);
+          writeBody(upstream);
+        },
+      }),
+    );
+    return upstream;
+  }
+
+  it("pins BYOK HTTPS to the first validated DNS answer and keeps the original Host and SNI", async () => {
+    lookupAddresses.mockResolvedValueOnce([{ address: "8.8.8.8", family: 4 }, { address: "8.8.4.4", family: 4 }]);
+    mockPinnedResponse(200, (stream) => stream.end(JSON.stringify({ choices: [{ message: { content: "OK" } }] })));
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    await expect(testPromptAssistConnection(config, byok)).resolves.toMatchObject({ ok: true, preview: "OK" });
+    expect(lookupAddresses).toHaveBeenCalledExactlyOnceWith("api.example.com", { all: true, verbatim: true });
+    expect(requestHttps).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      hostname: "8.8.8.8",
+      headers: expect.objectContaining({ Host: "api.example.com:8443" }),
+      method: "POST",
+      path: "/v1/chat/completions",
+      port: "8443",
+      servername: "api.example.com",
+      signal: expect.any(AbortSignal),
+    }), expect.any(Function));
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects a BYOK redirect immediately", async () => {
+    lookupAddresses.mockResolvedValue([{ address: "8.8.8.8", family: 4 }]);
+    const upstream = mockPinnedResponse(302, () => undefined);
+    const resume = vi.spyOn(upstream, "resume");
+
+    await expect(testPromptAssistConnection(config, byok)).rejects.toThrow("自定义 API 不允许重定向");
+    expect(resume).toHaveBeenCalled();
+    expect(requestHttps).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 200])("redacts secrets in a BYOK HTTP %i error envelope", async (status) => {
+    lookupAddresses.mockResolvedValue([{ address: "8.8.8.8", family: 4 }]);
+    const message = `Rejected ${config.apiKey}, bearer secondary-secret and sk-OtherKey_123. ${"x".repeat(300)}`;
+    mockPinnedResponse(status, (stream) => stream.end(JSON.stringify({ error: { message } })));
+
+    const error = await testPromptAssistConnection(config, byok).catch((error: Error) => error);
+    expect(error).toBeInstanceOf(Error);
+    const detail = (error as Error).message;
+    expect(detail).toContain(`HTTP ${status}: Rejected [redacted], [redacted] and [redacted]`);
+    expect(detail).not.toMatch(/custom-private-key|secondary-secret|sk-OtherKey_123/i);
+    expect(detail.split(": ")[1].slice(0, -1)).toHaveLength(120);
+  });
+
+  it("omits raw HTML from BYOK HTTP errors", async () => {
+    lookupAddresses.mockResolvedValue([{ address: "8.8.8.8", family: 4 }]);
+    mockPinnedResponse(502, (stream) => stream.end("<html>internal upstream failure</html>"));
+
+    await expect(testPromptAssistConnection(config, byok)).rejects.toThrow(/^AI 提示词接口调用失败（HTTP 502）$/);
+  });
+
+  it("redacts site-channel errors before shortening a non-JSON response", async () => {
+    const message = `Credential ${config.apiKey} or Bearer secondary-secret or sk-OtherKey_123`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(message, { status: 401 }));
+
+    await expect(testPromptAssistConnection(config)).rejects.toThrow(
+      "HTTP 401: Credential [redacted] or [redacted] or [redacted]",
+    );
+  });
+
+  it("redacts overlapping key and Bearer token matches", async () => {
+    const message = "Denied using Bearer private-token with invalid permissions";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(message, { status: 401 }));
+
+    await expect(testPromptAssistConnection({ ...config, apiKey: "private-token with" })).rejects.toThrow(
+      "HTTP 401: Denied using [redacted] invalid permissions",
+    );
+  });
+
+  it.each([200, 502])("cancels an oversized fetch body at HTTP %i", async (status) => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(256 * 1024));
+        controller.enqueue(Uint8Array.of(1));
+      },
+      cancel,
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(stream, { status }));
+
+    await expect(testPromptAssistConnection(config)).rejects.toThrow("AI 提示词接口返回内容过大");
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([200, 502])("destroys an oversized pinned HTTPS body at HTTP %i", async (status) => {
+    lookupAddresses.mockResolvedValue([{ address: "8.8.8.8", family: 4 }]);
+    const upstream = mockPinnedResponse(status, (stream) => {
+      stream.write(Buffer.alloc(256 * 1024));
+      stream.write(Buffer.from("x"));
+    });
+
+    await expect(testPromptAssistConnection(config, byok)).rejects.toThrow("AI 提示词接口返回内容过大");
+    expect(upstream.destroyed).toBe(true);
+  });
+
   it("strips accidental markdown code fences and clamps output under 4000 chars", async () => {
     const longBody = "A".repeat(4200);
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(

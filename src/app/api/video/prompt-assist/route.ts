@@ -82,7 +82,7 @@ export async function POST(request: Request) {
         baseUrl: body.userApi.baseUrl,
         apiKey: body.userApi.apiKey,
         model: body.userApi.model,
-        systemPrompt: body.userApi.systemPrompt?.trim() || config.promptAssist?.systemPrompt || "",
+        systemPrompt: body.userApi.systemPrompt?.trim() || "",
       };
     } else if (config.promptAssist && (config.promptAssistEnabled || isAdmin)) {
       activeConfig = config.promptAssist;

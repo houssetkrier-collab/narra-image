@@ -454,7 +454,7 @@ export async function resolveH3MediaLocation(
     return { redirectUrl: resolved };
   }
 
-  if (!response.ok && response.status !== 206) {
+  if (!response.ok && response.status !== 416) {
     throw await parseErrorResponse(response);
   }
   return { response };
@@ -476,6 +476,7 @@ export async function openH3MediaStream(
   let targetResponse: Response;
   if ("response" in firstStep) {
     targetResponse = firstStep.response;
+    if (!targetResponse.ok) throw await parseErrorResponse(targetResponse);
   } else {
     // Follow 302 without forwarding the card code to third-party object storage
     const fileRes = await fetch(firstStep.redirectUrl, {
@@ -555,6 +556,7 @@ export async function downloadH3MediaBuffer(
   const maxBytes = kind === "video" ? H3_MAX_VIDEO_DOWNLOAD_BYTES : H3_MAX_POSTER_DOWNLOAD_BYTES;
   const firstStep = await resolveH3MediaLocation(baseUrl, cardCode, h3JobId, kind, kind === "video");
   if ("response" in firstStep) {
+    if (!firstStep.response.ok) throw await parseErrorResponse(firstStep.response);
     return readResponseBytesWithLimit(firstStep.response, maxBytes);
   }
 

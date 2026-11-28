@@ -147,8 +147,12 @@ export async function reserveVideoQuota(
   };
 }
 
-export async function releaseVideoQuotaReservation(jobId: string, now = new Date()): Promise<void> {
-  await db.videoQuotaReservation.updateMany({
+export async function releaseVideoQuotaReservation(
+  jobId: string,
+  now = new Date(),
+  client: Prisma.TransactionClient | typeof db = db,
+): Promise<void> {
+  await client.videoQuotaReservation.updateMany({
     where: { jobId, releasedAt: null },
     data: { releasedAt: now },
   });

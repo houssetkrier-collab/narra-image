@@ -151,8 +151,10 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
     const [assistNotice, setAssistNotice] = useState<string | null>(null);
     const [draftScript, setDraftScript] = useState("");
     const [previousPrompt, setPreviousPrompt] = useState<string | null>(null);
-    const [localUserApi, setLocalUserApi] = useState(DEFAULT_USER_API_LOCAL_CONFIG);
+    const [storedUserApi, setLocalUserApi] = useState<UserApiLocalConfig>();
     const [customSystemPromptOpen, setCustomSystemPromptOpen] = useState(false);
+    const assistRequestSeqRef = useRef(0);
+    const draftScriptEditSeqRef = useRef(0);
 
     const {
       baseUrl: userApiBaseUrl,
@@ -163,7 +165,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
       style: assistStyle,
       format: assistFormat,
       skipBuiltInAdultInstructions,
-    } = localUserApi;
+    } = storedUserApi ?? DEFAULT_USER_API_LOCAL_CONFIG;
     const adultModeEnabled = assistAdultMode !== "off";
     const hasLocalConfig = Boolean(
       userApiBaseUrl || userApiModel || userApiKey || userSystemPrompt || adultModeEnabled ||
@@ -194,24 +196,29 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
       }
     }, []);
 
-    function updateLocalConfig(changes: Partial<UserApiLocalConfig>) {
-      const next = { ...localUserApi, ...changes };
-      setLocalUserApi(next);
+    useEffect(() => {
+      if (!storedUserApi) return;
       try {
-        window.localStorage.setItem(USER_API_STORAGE_KEY, JSON.stringify(next));
+        if (storedUserApi === DEFAULT_USER_API_LOCAL_CONFIG) {
+          window.localStorage.removeItem(USER_API_STORAGE_KEY);
+        } else {
+          window.localStorage.setItem(USER_API_STORAGE_KEY, JSON.stringify(storedUserApi));
+        }
       } catch {
         // Keep using in-memory settings when storage is unavailable.
       }
+    }, [storedUserApi]);
+
+    function updateLocalConfig(changes: Partial<UserApiLocalConfig>) {
+      setLocalUserApi((prev = DEFAULT_USER_API_LOCAL_CONFIG) => {
+        const next = { ...prev, ...changes };
+        return next;
+      });
     }
 
     function clearLocalConfig() {
       setLocalUserApi(DEFAULT_USER_API_LOCAL_CONFIG);
       setAssistNotice(null);
-      try {
-        window.localStorage.removeItem(USER_API_STORAGE_KEY);
-      } catch {
-        // In-memory settings have already been cleared.
-      }
     }
 
     function toggleAdultMode() {
@@ -246,6 +253,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
         return;
       }
       const { baseUrl, model, apiKey } = activeUserApi;
+      const reqId = ++assistRequestSeqRef.current;
       setAssistLoading("test");
       try {
         const response = await fetch("/api/video/prompt-assist", {
@@ -256,19 +264,23 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
             userApi: { baseUrl, model, apiKey },
           }),
         });
+        if (reqId !== assistRequestSeqRef.current) return;
         const result = (await response.json().catch(() => ({}))) as {
           data?: { ok: true; model: string; latencyMs: number };
           error?: string;
         };
+        if (reqId !== assistRequestSeqRef.current) return;
         if (!response.ok || !result.data) {
           setAssistError(result.error || "测试连接失败，请检查地址与密钥");
           return;
         }
         setAssistNotice(`连接成功：${result.data.model}（${result.data.latencyMs}ms）`);
       } catch (err) {
-        setAssistError(err instanceof Error ? err.message : "网络异常，请重试");
+        if (reqId === assistRequestSeqRef.current) {
+          setAssistError(err instanceof Error ? err.message : "网络异常，请重试");
+        }
       } finally {
-        setAssistLoading(null);
+        if (reqId === assistRequestSeqRef.current) setAssistLoading(null);
       }
     }
 
@@ -292,6 +304,8 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
         return;
       }
 
+      const reqId = ++assistRequestSeqRef.current;
+      const draftSeqAtStart = draftScriptEditSeqRef.current;
       setAssistLoading(stage);
       try {
         const response = await fetch("/api/video/prompt-assist", {
@@ -300,7 +314,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
           body: JSON.stringify({
             action: "generate",
             userApi: activeUserApi,
-            idea: effectiveIdea || (useMainPrompt ? "" : effectivePrompt),
+            idea: effectiveIdea,
             stage,
             format: assistFormat,
             style: assistStyle,
@@ -308,7 +322,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
             skipBuiltInAdultInstructions:
               adultModeEnabled && activeUserApi?.systemPrompt ? skipBuiltInAdultInstructions : undefined,
             modeName: selectedPreset.name,
-            currentPrompt: useMainPrompt ? effectivePrompt : undefined,
+            currentPrompt: (useMainPrompt || !effectiveIdea) && effectivePrompt ? effectivePrompt : undefined,
             draftScript: stage === "compile" ? draftScript : undefined,
             assetCounts: {
               images: images.length,
@@ -317,30 +331,36 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
             },
           }),
         });
+        if (reqId !== assistRequestSeqRef.current) return;
         const result = (await response.json().catch(() => ({}))) as {
           data?: { prompt: string; stage: H3PromptAssistStage; model: string };
           error?: string;
         };
+        if (reqId !== assistRequestSeqRef.current) return;
         if (!response.ok || !result.data?.prompt) {
           setAssistError(result.error || "AI 生成提示词失败，请稍后重试");
           return;
         }
 
         if (stage === "script") {
-          setDraftScript(result.data.prompt);
+          if (draftScriptEditSeqRef.current === draftSeqAtStart) {
+            setDraftScript(result.data.prompt);
+          }
         } else {
           if (prompt.trim() && prompt !== result.data.prompt) {
             setPreviousPrompt(prompt);
           }
           onChangePrompt(result.data.prompt);
-          if (stage === "compile") {
+          if (stage === "compile" && draftScriptEditSeqRef.current === draftSeqAtStart) {
             setDraftScript("");
           }
         }
       } catch (err) {
-        setAssistError(err instanceof Error ? err.message : "网络异常，请重试");
+        if (reqId === assistRequestSeqRef.current) {
+          setAssistError(err instanceof Error ? err.message : "网络异常，请重试");
+        }
       } finally {
-        setAssistLoading(null);
+        if (reqId === assistRequestSeqRef.current) setAssistLoading(null);
       }
     }
 
@@ -1024,7 +1044,10 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                     <span>第一阶段 · 中文分镜剧本（可先修改再编译）</span>
                     <button
                       type="button"
-                      onClick={() => setDraftScript("")}
+                      onClick={() => {
+                        draftScriptEditSeqRef.current++;
+                        setDraftScript("");
+                      }}
                       className="text-[var(--ink-soft)] hover:text-rose-600"
                     >
                       清空
@@ -1032,8 +1055,12 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                   </div>
                   <textarea
                     value={draftScript}
-                    onChange={(e) => setDraftScript(e.target.value)}
+                    onChange={(e) => {
+                      draftScriptEditSeqRef.current++;
+                      setDraftScript(e.target.value);
+                    }}
                     rows={4}
+                    maxLength={4000}
                     className="w-full resize-y rounded border border-[var(--line)]/70 bg-[#fffcf8] p-2 text-[11px] leading-5 text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                   />
                   <button

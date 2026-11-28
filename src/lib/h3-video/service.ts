@@ -240,7 +240,7 @@ async function applyUpstreamSnapshot(
         ? "expired"
         : "upstream";
 
-  const [updated] = await db.h3VideoJob.updateManyAndReturn({
+  const update = {
     where: { id: job.id, status: job.status, updatedAt: job.updatedAt },
     data: {
       h3JobId: upstream.id,
@@ -256,15 +256,18 @@ async function applyUpstreamSnapshot(
       startedAt: parseBeijingTimestamp(upstream.started_at) ?? job.startedAt,
       finishedAt: parseBeijingTimestamp(upstream.finished_at) ?? job.finishedAt,
     },
-  });
+  } satisfies Prisma.H3VideoJobUpdateManyAndReturnArgs;
+
+  const updated = isTerminalFailure
+    ? await db.$transaction(async (tx) => {
+        const [row] = await tx.h3VideoJob.updateManyAndReturn(update);
+        if (row) await releaseVideoQuotaReservation(job.id, new Date(), tx);
+        return row;
+      })
+    : (await db.h3VideoJob.updateManyAndReturn(update))[0];
 
   if (!updated) {
     return (await db.h3VideoJob.findUnique({ where: { id: job.id } })) ?? job;
-  }
-
-  if (isTerminalFailure) {
-    await releaseVideoQuotaReservation(job.id);
-    return updated;
   }
 
   if (upstream.status === "done" && upstream.has_video && config.r2 && !updated.r2VideoKey) {
@@ -316,16 +319,19 @@ export async function syncH3VideoJobRecord(
     } else {
       upstream = await getH3JobByRequestId(config.baseUrl, config.cardCode, job.clientRequestId);
       if (!upstream && Date.now() - job.createdAt.getTime() > 90_000) {
-        const failed = await db.h3VideoJob.update({
-          where: { id: job.id },
-          data: {
-            status: "failed",
-            errorMessage: "任务提交超时且未在 H3 平台创建，已自动退回次数",
-            finishedAt: new Date(),
-          },
+        const updated = await db.$transaction(async (tx) => {
+          const [row] = await tx.h3VideoJob.updateManyAndReturn({
+            where: { id: job.id, status: job.status, updatedAt: job.updatedAt },
+            data: {
+              status: "failed",
+              errorMessage: "任务提交超时且未在 H3 平台创建，已自动退回次数",
+              finishedAt: new Date(),
+            },
+          });
+          if (row) await releaseVideoQuotaReservation(job.id, new Date(), tx);
+          return row;
         });
-        await releaseVideoQuotaReservation(job.id);
-        return failed;
+        return updated ?? (await db.h3VideoJob.findUnique({ where: { id: job.id } })) ?? job;
       }
     }
 
@@ -333,21 +339,22 @@ export async function syncH3VideoJobRecord(
     return await applyUpstreamSnapshot(job, upstream, config);
   } catch (error) {
     if (error instanceof H3ApiError && error.status === 404 && job.h3JobId != null) {
-      const expired = await db.h3VideoJob.update({
-        where: { id: job.id },
-        data:
-          job.status === "done"
-            ? { storageBackend: "expired", hasUpstreamVideo: false, hasUpstreamPoster: false }
-            : {
-                status: "failed",
-                errorMessage: "H3 侧任务记录不存在，已自动退回次数",
-                finishedAt: new Date(),
-              },
+      const updated = await db.$transaction(async (tx) => {
+        const [row] = await tx.h3VideoJob.updateManyAndReturn({
+          where: { id: job.id, status: job.status, updatedAt: job.updatedAt },
+          data:
+            job.status === "done"
+              ? { storageBackend: "expired", hasUpstreamVideo: false, hasUpstreamPoster: false }
+              : {
+                  status: "failed",
+                  errorMessage: "H3 侧任务记录不存在，已自动退回次数",
+                  finishedAt: new Date(),
+                },
+        });
+        if (row && job.status !== "done") await releaseVideoQuotaReservation(job.id, new Date(), tx);
+        return row;
       });
-      if (job.status !== "done") {
-        await releaseVideoQuotaReservation(job.id);
-      }
-      return expired;
+      return updated ?? (await db.h3VideoJob.findUnique({ where: { id: job.id } })) ?? job;
     }
     return job;
   }
@@ -552,17 +559,24 @@ export async function cancelUserH3VideoJob(
     };
   }
 
-  const updated = await db.h3VideoJob.update({
-    where: { id: row.id },
-    data: {
-      status: "cancelled",
-      progressText: "已取消",
-      finishedAt: new Date(),
-    },
+  const updated = await db.$transaction(async (tx) => {
+    const [cancelled] = await tx.h3VideoJob.updateManyAndReturn({
+      where: { id: row.id, status: "pending", updatedAt: row.updatedAt },
+      data: {
+        status: "cancelled",
+        progressText: "已取消",
+        finishedAt: new Date(),
+      },
+    });
+    if (cancelled) await releaseVideoQuotaReservation(row.id, new Date(), tx);
+    return cancelled;
   });
-  await releaseVideoQuotaReservation(row.id);
+  const current = updated ?? await db.h3VideoJob.findUnique({ where: { id: row.id } });
+  if (current?.status !== "cancelled") {
+    throw new Error("仅排队中的任务可以取消");
+  }
   return {
-    job: serializeH3VideoJob(updated, config.r2),
+    job: serializeH3VideoJob(current, config.r2),
     quota: await getVideoQuota(userId),
   };
 }

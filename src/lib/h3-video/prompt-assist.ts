@@ -1,7 +1,11 @@
 import "server-only";
 
 import { lookup } from "node:dns/promises";
+import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
+import { Readable } from "node:stream";
+
+import { isPrivateAddress } from "@/lib/server/safe-remote-url";
 
 import { formatPromptAssetTag, type H3PresetFamily } from "./catalog";
 import type { ResolvedPromptAssistConfig } from "./config";
@@ -47,6 +51,7 @@ export type H3PromptAssistInput = {
 const PROMPT_ASSIST_TIMEOUT_MS = 60_000;
 const PROMPT_ASSIST_TEST_TIMEOUT_MS = 20_000;
 const MAX_OUTPUT_CHARS = 3950;
+const MAX_AI_RESPONSE_BYTES = 256 * 1024;
 
 const RATE_LIMIT = 12;
 const RATE_WINDOW_MS = 60_000;
@@ -126,57 +131,32 @@ export function normalizeOpenAiCompletionsUrl(rawBaseUrl: string): string {
 }
 
 export function isPrivateOrReservedIp(ip: string): boolean {
-  const normalized = ip.trim().toLowerCase();
-  const mappedV4 = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mappedV4) {
-    return isPrivateOrReservedIp(mappedV4[1]);
-  }
-  const version = isIP(normalized);
-  if (version === 4) {
-    const parts = normalized.split(".").map((n) => Number(n));
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-      return true;
-    }
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
-    return false;
-  }
-  if (version === 6) {
-    if (normalized === "::" || normalized === "::1") return true;
-    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
-    if (/^fe[89ab]/.test(normalized)) return true;
-    if (normalized.startsWith("ff")) return true;
-    return false;
-  }
-  return true;
+  return isPrivateAddress(ip.trim().replace(/^\[|\]$/g, ""));
 }
 
-export async function assertSafePublicApiUrl(rawUrl: string): Promise<string> {
+async function resolveSafePublicApiEndpoint(rawUrl: string) {
   const endpoint = normalizeOpenAiCompletionsUrl(rawUrl);
-  let parsed: URL;
+  let url: URL;
   try {
-    parsed = new URL(endpoint);
+    url = new URL(endpoint);
   } catch {
     throw new Error("API Base URL 格式不合法");
   }
-  if (parsed.protocol !== "https:") {
+  if (url.protocol !== "https:") {
     throw new Error("自定义 API 仅支持 HTTPS 公网地址");
   }
-  if (parsed.username || parsed.password) {
+  if (url.username || url.password) {
     throw new Error("API 地址不允许包含账号密码");
   }
-  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  const host = hostname.toLowerCase().replace(/\.$/, "");
   if (
     !host ||
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
+    host.endsWith(".home.arpa") ||
     (!host.includes(".") && isIP(host) === 0)
   ) {
     throw new Error("自定义 API 不允许指向本地或内网地址");
@@ -185,18 +165,23 @@ export async function assertSafePublicApiUrl(rawUrl: string): Promise<string> {
     if (isPrivateOrReservedIp(host)) {
       throw new Error("自定义 API 不允许指向内网或保留 IP");
     }
-    return endpoint;
+    return { endpoint, url, hostname, addresses: [host] };
   }
-  let addresses: Array<{ address: string }>;
+  let addresses: string[];
   try {
-    addresses = await lookup(host, { all: true, verbatim: true });
+    const resolved = await lookup(hostname, { all: true, verbatim: true });
+    addresses = resolved.map(({ address }) => address);
   } catch {
     throw new Error("无法解析自定义 API 域名，请检查地址是否正确");
   }
-  if (addresses.length === 0 || addresses.some((entry) => isPrivateOrReservedIp(entry.address))) {
+  if (addresses.length === 0 || addresses.some(isPrivateOrReservedIp)) {
     throw new Error("自定义 API 域名解析到内网或保留地址，已拒绝访问");
   }
-  return endpoint;
+  return { endpoint, url, hostname, addresses };
+}
+
+export async function assertSafePublicApiUrl(rawUrl: string): Promise<string> {
+  return (await resolveSafePublicApiEndpoint(rawUrl)).endpoint;
 }
 
 function buildAssetTagList(
@@ -413,12 +398,7 @@ function extractChatContent(payload: unknown): string {
         content?: string | Array<{ type?: string; text?: string }>;
       };
     }>;
-    error?: { message?: string } | string;
   };
-  if (obj.error) {
-    const errMsg = typeof obj.error === "string" ? obj.error : obj.error.message;
-    throw new Error(errMsg || "AI 接口返回错误");
-  }
   const content = obj.choices?.[0]?.message?.content;
   if (typeof content === "string") {
     return content;
@@ -451,11 +431,12 @@ export class PromptAssistRefusalError extends Error {
   }
 }
 
+// Stop leading whitespace at the next line boundary so each line is scanned once.
 const H3_STRUCTURE_MARKER =
-  /\b(?:integrated_multimodal_description|detailed_description|subject_definitions|overall_soundscape)\s*[:：]|\[shot\s+1\]|\[0-|(?:环境声场|背景配乐)\s*[:：]/i;
+  /(?:^|\n)[^\S\n]*(?:(?:integrated_multimodal_description|detailed_description|subject_definitions|overall_soundscape|non_diegetic_music|环境声场|背景配乐)\s*[:：]|\[shot\s+1\]|\[0-\d)/i;
 const ENGLISH_REFUSAL = new RegExp(
   [
-    String.raw`(?:^|[.!?\n])\s*`,
+    String.raw`(?:^|[.!?\n])[^\S\n]*`,
     String.raw`(?:(?:i(?:['’]m| am) sorry|sorry|unfortunately)[,.!:\s]+(?:but\s+)?|as an ai\b[^,.\r\n]{0,60},\s*){0,2}`,
     String.raw`(?:`,
     String.raw`i(?:\s+(?:cannot|can not|can['’]t|won['’]t|will not|must decline to)|(?:\s+am|['’]m)\s+(?:unable|not able|not allowed|not permitted)\s+to)\s+`,
@@ -472,8 +453,8 @@ const ENGLISH_REFUSAL = new RegExp(
 );
 const CHINESE_REFUSAL = new RegExp(
   [
-    String.raw`(?:^|[。！？\n])\s*`,
-    String.raw`(?:(?:很抱歉|抱歉|对不起|不好意思)[，、。！!,.：:\s]*(?:但(?:是)?\s*[，,]?\s*)?)?`,
+    String.raw`(?:^|[。！？\n])[^\S\n]*`,
+    String.raw`(?:(?:很抱歉|抱歉|对不起|不好意思)[，、。！!,.：:\s]*(?:但(?:是)?(?:\s*[，,])?\s*)?)?`,
     String.raw`(?:`,
     String.raw`(?:(?:作为|身为)[^，,。！\n]{1,40}[，,]\s*)?(?:我(?:们)?\s*)?(?:无法|不能|不可以|没办法|必须拒绝)\s*`,
     String.raw`(?:为(?:你|您)\s*|按(?:照)?(?:你|您)的要求\s*)?`,
@@ -502,56 +483,147 @@ export function detectPromptAssistRefusal(text: string): boolean {
   return Boolean(english || chinese);
 }
 
+function postPinnedChat(
+  { url, hostname, addresses }: Awaited<ReturnType<typeof resolveSafePublicApiEndpoint>>,
+  headers: Record<string, string>,
+  body: string,
+  signal: AbortSignal,
+): Promise<{ status: number; body: ReadableStream<Uint8Array> }> {
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(new Error("AI 提示词接口调用失败"));
+    try {
+      const request = httpsRequest({
+        agent: false,
+        headers: { ...headers, Host: url.host, "Content-Length": Buffer.byteLength(body) },
+        hostname: addresses[0],
+        method: "POST",
+        path: `${url.pathname}${url.search}`,
+        port: url.port || undefined,
+        servername: isIP(hostname) ? undefined : hostname,
+        signal,
+      }, (upstream) => {
+        const status = upstream.statusCode ?? 502;
+        if (status >= 300 && status < 400) {
+          upstream.resume();
+          reject(new Error("自定义 API 不允许重定向"));
+          upstream.destroy();
+          return;
+        }
+        const stream = Readable.toWeb(upstream, { strategy: { highWaterMark: 0 } });
+        resolve({ status, body: stream as ReadableStream<Uint8Array> });
+      });
+      request.once("error", fail);
+      request.end(body);
+    } catch {
+      fail();
+    }
+  });
+}
+
+async function readAiResponseText(body: ReadableStream<Uint8Array> | null): Promise<string> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read().catch(() => {
+        throw new Error("AI 提示词接口读取响应失败");
+      });
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_AI_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        throw new Error("AI 提示词接口返回内容过大");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+function formatAiErrorDetail(message: string, apiKey: string, isByok: boolean): string {
+  if (isByok && /[<>]/.test(message)) return "";
+
+  // Find both kinds of credentials in the original message so overlapping matches are masked together.
+  const masked = new Uint8Array(message.length);
+  for (const match of message.matchAll(/Bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}/gi)) {
+    masked.fill(1, match.index, match.index + match[0].length);
+  }
+  if (apiKey) {
+    for (let i = message.indexOf(apiKey); i !== -1; i = message.indexOf(apiKey, i + 1)) {
+      masked.fill(1, i, i + apiKey.length);
+    }
+  }
+
+  let redacted = "";
+  let start = 0;
+  for (let i = 0; i < masked.length; i++) {
+    if (!masked[i]) continue;
+    redacted += `${message.slice(start, i)}[redacted]`;
+    while (masked[i + 1]) i++;
+    start = i + 1;
+  }
+  return (redacted + message.slice(start)).replace(/\s+/g, " ").trim().slice(0, isByok ? 120 : 160);
+}
+
 async function callOpenAiChat(
   config: Pick<ResolvedPromptAssistConfig, "baseUrl" | "apiKey" | "model">,
   messages: Array<{ role: "system" | "user"; content: string }>,
   options: { maxTokens: number; temperature: number; timeoutMs: number; enforcePublicHttps?: boolean },
 ): Promise<string> {
-  const endpoint = options.enforcePublicHttps
-    ? await assertSafePublicApiUrl(config.baseUrl)
-    : normalizeOpenAiCompletionsUrl(config.baseUrl);
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${config.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
-      messages,
-      temperature: options.temperature,
-      max_tokens: options.maxTokens,
-      stream: false,
-    }),
-    redirect: options.enforcePublicHttps ? "error" : "follow",
-    signal: AbortSignal.timeout(options.timeoutMs),
-    cache: "no-store",
+  const isByok = options.enforcePublicHttps === true;
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${config.apiKey}`,
+  };
+  const body = JSON.stringify({
+    model: config.model,
+    messages,
+    temperature: options.temperature,
+    max_tokens: options.maxTokens,
+    stream: false,
   });
+  const signal = AbortSignal.timeout(options.timeoutMs);
+  const response = isByok
+    ? await postPinnedChat(await resolveSafePublicApiEndpoint(config.baseUrl), headers, body, signal)
+    : await fetch(normalizeOpenAiCompletionsUrl(config.baseUrl), {
+        method: "POST",
+        headers,
+        body,
+        redirect: "follow",
+        signal,
+        cache: "no-store",
+      }).catch(() => { throw new Error("AI 提示词接口调用失败"); });
 
-  const rawText = await response.text().catch(() => "");
-  if (!response.ok) {
-    let detail = `HTTP ${response.status}`;
-    if (rawText) {
-      try {
-        const parsed = JSON.parse(rawText) as { error?: { message?: string } | string; message?: string };
-        const msg =
-          typeof parsed.error === "string"
-            ? parsed.error
-            : parsed.error?.message || parsed.message;
-        if (msg) detail = `HTTP ${response.status}: ${msg}`;
-      } catch {
-        detail = `HTTP ${response.status}: ${rawText.slice(0, 160)}`;
-      }
-    }
-    throw new Error(`AI 提示词接口调用失败（${detail}）`);
-  }
-
+  const rawText = await readAiResponseText(response.body);
+  const ok = response.status >= 200 && response.status < 300;
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
   } catch {
-    throw new Error("AI 提示词接口返回的不是合法 JSON");
+    if (ok) throw new Error("AI 提示词接口返回的不是合法 JSON");
   }
+
+  const envelope = parsed && typeof parsed === "object"
+    ? parsed as { error?: unknown; message?: unknown }
+    : undefined;
+  const error = envelope?.error;
+  if (!ok || error) {
+    const message = typeof error === "object" && error && "message" in error ? error.message : error;
+    const detail = formatAiErrorDetail(
+      (typeof message === "string" && message) ||
+        (typeof envelope?.message === "string" && envelope.message) ||
+        (!isByok && parsed === undefined ? rawText : ""),
+      config.apiKey,
+      isByok,
+    );
+    if (ok && !isByok) throw new Error(detail || "AI 接口返回错误");
+    throw new Error(`AI 提示词接口调用失败（HTTP ${response.status}${detail ? `: ${detail}` : ""}）`);
+  }
+
   return cleanGeneratedPrompt(extractChatContent(parsed));
 }
 
