@@ -25,7 +25,11 @@ import {
   type VideoQuotaSummary,
 } from "@/lib/h3-video/catalog";
 import {
+  H3_ADULT_MODE_OPTIONS,
+  H3_ADULT_QUICK_CHIPS,
+  H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
   H3_PROMPT_STYLE_OPTIONS,
+  type H3AdultMode,
   type H3PromptAssistStage,
   type H3PromptOutputFormat,
   type H3PromptStyleId,
@@ -37,6 +41,23 @@ type UserApiLocalConfig = {
   model: string;
   apiKey: string;
   systemPrompt: string;
+  adultMode: H3AdultMode;
+  style: H3PromptStyleId;
+  format: H3PromptOutputFormat;
+  skipBuiltInAdultInstructions: boolean;
+};
+
+const USER_API_STORAGE_KEY = "narra_h3_user_prompt_api_v1";
+const MAX_ASSIST_IDEA_LENGTH = 2000;
+const DEFAULT_USER_API_LOCAL_CONFIG: UserApiLocalConfig = {
+  baseUrl: "",
+  model: "",
+  apiKey: "",
+  systemPrompt: "",
+  adultMode: "off",
+  style: "cinematic",
+  format: "h3_official",
+  skipBuiltInAdultInstructions: false,
 };
 
 export type UploadedAssetItem = {
@@ -121,56 +142,88 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
       turnstileSlot,
     } = props;
 
-    const USER_API_STORAGE_KEY = "narra_h3_user_prompt_api_v1";
     const [advancedMediaOpen, setAdvancedMediaOpen] = useState(false);
     const [assistOpen, setAssistOpen] = useState(false);
     const [assistIdea, setAssistIdea] = useState("");
-    const [assistStyle, setAssistStyle] = useState<H3PromptStyleId>("cinematic");
-    const [assistFormat, setAssistFormat] = useState<H3PromptOutputFormat>("h3_official");
-    const [assistNsfw, setAssistNsfw] = useState(false);
     const [assistLoading, setAssistLoading] = useState<H3PromptAssistStage | "test" | null>(null);
     const [assistError, setAssistError] = useState<string | null>(null);
     const [assistNotice, setAssistNotice] = useState<string | null>(null);
     const [draftScript, setDraftScript] = useState("");
     const [previousPrompt, setPreviousPrompt] = useState<string | null>(null);
-    const [userApiBaseUrl, setUserApiBaseUrl] = useState("");
-    const [userApiModel, setUserApiModel] = useState("");
-    const [userApiKey, setUserApiKey] = useState("");
-    const [userSystemPrompt, setUserSystemPrompt] = useState("");
+    const [localUserApi, setLocalUserApi] = useState(DEFAULT_USER_API_LOCAL_CONFIG);
     const [customSystemPromptOpen, setCustomSystemPromptOpen] = useState(false);
+
+    const {
+      baseUrl: userApiBaseUrl,
+      model: userApiModel,
+      apiKey: userApiKey,
+      systemPrompt: userSystemPrompt,
+      adultMode: assistAdultMode,
+      style: assistStyle,
+      format: assistFormat,
+      skipBuiltInAdultInstructions,
+    } = localUserApi;
+    const adultModeEnabled = assistAdultMode !== "off";
+    const hasLocalConfig = Boolean(
+      userApiBaseUrl || userApiModel || userApiKey || userSystemPrompt || adultModeEnabled ||
+        assistStyle !== DEFAULT_USER_API_LOCAL_CONFIG.style ||
+        assistFormat !== DEFAULT_USER_API_LOCAL_CONFIG.format || skipBuiltInAdultInstructions,
+    );
 
     useEffect(() => {
       try {
         const raw = window.localStorage.getItem(USER_API_STORAGE_KEY);
         if (!raw) return;
-        const parsed = JSON.parse(raw) as Partial<UserApiLocalConfig>;
-        if (typeof parsed.baseUrl === "string") setUserApiBaseUrl(parsed.baseUrl);
-        if (typeof parsed.model === "string") setUserApiModel(parsed.model);
-        if (typeof parsed.apiKey === "string") setUserApiKey(parsed.apiKey);
-        if (typeof parsed.systemPrompt === "string") setUserSystemPrompt(parsed.systemPrompt);
+        const parsed = JSON.parse(raw) as Partial<UserApiLocalConfig> | null;
+        if (!parsed || typeof parsed !== "object") return;
+        setLocalUserApi({
+          baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
+          model: typeof parsed.model === "string" ? parsed.model : "",
+          apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+          systemPrompt: typeof parsed.systemPrompt === "string" ? parsed.systemPrompt : "",
+          adultMode: H3_ADULT_MODE_OPTIONS.find(({ id }) => id === parsed.adultMode)?.id ??
+            DEFAULT_USER_API_LOCAL_CONFIG.adultMode,
+          style: H3_PROMPT_STYLE_OPTIONS.find(({ id }) => id === parsed.style)?.id ??
+            DEFAULT_USER_API_LOCAL_CONFIG.style,
+          format: parsed.format === "cn_storyboard" ? parsed.format : DEFAULT_USER_API_LOCAL_CONFIG.format,
+          skipBuiltInAdultInstructions: parsed.skipBuiltInAdultInstructions === true,
+        });
       } catch {
         // Ignore unavailable or malformed localStorage
       }
     }, []);
 
-    function persistUserApiLocal(next: UserApiLocalConfig) {
+    function updateLocalConfig(changes: Partial<UserApiLocalConfig>) {
+      const next = { ...localUserApi, ...changes };
+      setLocalUserApi(next);
       try {
-        if (!next.baseUrl.trim() && !next.model.trim() && !next.apiKey.trim() && !next.systemPrompt.trim()) {
-          window.localStorage.removeItem(USER_API_STORAGE_KEY);
-        } else {
-          window.localStorage.setItem(USER_API_STORAGE_KEY, JSON.stringify(next));
-        }
+        window.localStorage.setItem(USER_API_STORAGE_KEY, JSON.stringify(next));
       } catch {
-        // Ignore storage quota errors
+        // Keep using in-memory settings when storage is unavailable.
       }
     }
 
-    const localUserApi: UserApiLocalConfig = {
-      baseUrl: userApiBaseUrl,
-      model: userApiModel,
-      apiKey: userApiKey,
-      systemPrompt: userSystemPrompt,
-    };
+    function clearLocalConfig() {
+      setLocalUserApi(DEFAULT_USER_API_LOCAL_CONFIG);
+      setAssistNotice(null);
+      try {
+        window.localStorage.removeItem(USER_API_STORAGE_KEY);
+      } catch {
+        // In-memory settings have already been cleared.
+      }
+    }
+
+    function toggleAdultMode() {
+      if (adultModeEnabled) {
+        updateLocalConfig({ adultMode: "off" });
+      } else {
+        updateLocalConfig({
+          adultMode: "artistic",
+          style: assistStyle === "cinematic" ? "sensual" : assistStyle,
+        });
+      }
+    }
+
     const hasCustomSystemPrompt = Boolean(userSystemPrompt.trim());
     const userApiReady = Boolean(
       userApiBaseUrl.trim() && userApiModel.trim() && userApiKey.trim(),
@@ -183,11 +236,6 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
           systemPrompt: userSystemPrompt.trim() || undefined,
         }
       : undefined;
-
-    function updateUserSystemPrompt(value: string) {
-      setUserSystemPrompt(value);
-      persistUserApiLocal({ ...localUserApi, systemPrompt: value });
-    }
 
     async function handleTestUserApi() {
       setAssistError(null);
@@ -255,7 +303,9 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
             stage,
             format: assistFormat,
             style: assistStyle,
-            nsfw: assistNsfw,
+            adultMode: assistAdultMode,
+            skipBuiltInAdultInstructions:
+              adultModeEnabled && activeUserApi?.systemPrompt ? skipBuiltInAdultInstructions : undefined,
             modeName: selectedPreset.name,
             currentPrompt: useMainPrompt ? effectivePrompt : undefined,
             draftScript: stage === "compile" ? draftScript : undefined,
@@ -647,9 +697,9 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                   >
                     <Wand2 className="size-3" />
                     导演设置
-                    {assistNsfw ? (
+                    {adultModeEnabled ? (
                       <span className="rounded-full bg-rose-100 px-1.5 text-[10px] font-semibold text-rose-700">
-                        18+
+                        {assistAdultMode === "artistic" ? "18+ 艺术" : "18+ 直白"}
                       </span>
                     ) : null}
                   </button>
@@ -659,7 +709,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
           </div>
 
           {promptAssistAvailable && !assistOpen && assistError ? (
-            <p className="mb-1.5 text-[11px] font-medium text-rose-600">{assistError}</p>
+            <p role="alert" className="mb-1.5 text-[11px] font-medium text-rose-600">{assistError}</p>
           ) : null}
 
           {promptAssistAvailable && assistOpen ? (
@@ -678,11 +728,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                   <input
                     type="url"
                     value={userApiBaseUrl}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setUserApiBaseUrl(val);
-                      persistUserApiLocal({ ...localUserApi, baseUrl: val });
-                    }}
+                    onChange={(e) => updateLocalConfig({ baseUrl: e.target.value })}
                     placeholder="HTTPS Base URL，如 https://api.deepseek.com/v1"
                     className="w-full rounded-md border border-[var(--line)] bg-white px-2 py-1 font-mono text-[11px] text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                   />
@@ -690,22 +736,14 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                     <input
                       type="text"
                       value={userApiModel}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setUserApiModel(val);
-                        persistUserApiLocal({ ...localUserApi, model: val });
-                      }}
+                      onChange={(e) => updateLocalConfig({ model: e.target.value })}
                       placeholder="模型名，如 deepseek-chat"
                       className="w-full rounded-md border border-[var(--line)] bg-white px-2 py-1 font-mono text-[11px] text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                     />
                     <input
                       type="password"
                       value={userApiKey}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setUserApiKey(val);
-                        persistUserApiLocal({ ...localUserApi, apiKey: val });
-                      }}
+                      onChange={(e) => updateLocalConfig({ apiKey: e.target.value })}
                       placeholder="API Key (sk-...)"
                       className="w-full rounded-md border border-[var(--line)] bg-white px-2 py-1 font-mono text-[11px] text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                     />
@@ -728,17 +766,10 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                     >
                       {assistLoading === "test" ? "测试中…" : "测试连接"}
                     </button>
-                    {(userApiBaseUrl || userApiModel || userApiKey || userSystemPrompt) ? (
+                    {hasLocalConfig ? (
                       <button
                         type="button"
-                        onClick={() => {
-                          setUserApiBaseUrl("");
-                          setUserApiModel("");
-                          setUserApiKey("");
-                          setUserSystemPrompt("");
-                          setAssistNotice(null);
-                          persistUserApiLocal({ baseUrl: "", model: "", apiKey: "", systemPrompt: "" });
-                        }}
+                        onClick={clearLocalConfig}
                         className="text-[var(--ink-soft)] hover:text-rose-600"
                       >
                         清除本地配置
@@ -782,22 +813,42 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                         rows={3}
                         maxLength={8000}
                         value={userSystemPrompt}
-                        onChange={(e) => updateUserSystemPrompt(e.target.value)}
+                        onChange={(e) => updateLocalConfig({ systemPrompt: e.target.value })}
                         placeholder="留空使用默认 MiniMax H3 导演模板；填写后仅保存在本地浏览器 localStorage，后台不收录，请求时覆盖默认基础导演指令（仍会自动保留 H3 分镜格式与素材标签对齐）。"
                         className="w-full resize-y rounded-md border border-[var(--line)] bg-white px-2 py-1.5 text-[11px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                       />
                       <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-soft)]">
                         <span className="tabular-nums">{userSystemPrompt.length}/8000</span>
-                        {userSystemPrompt ? (
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => updateUserSystemPrompt("")}
+                            onClick={() => updateLocalConfig({ systemPrompt: H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT })}
                             className="font-semibold text-[var(--accent)] hover:underline"
                           >
-                            恢复默认
+                            载入默认模板
                           </button>
-                        ) : null}
+                          {userSystemPrompt ? (
+                            <button
+                              type="button"
+                              onClick={() => updateLocalConfig({ systemPrompt: "" })}
+                              className="font-semibold text-[var(--accent)] hover:underline"
+                            >
+                              恢复默认
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
+                      {hasCustomSystemPrompt && adultModeEnabled ? (
+                        <label className="mt-1 flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--ink)]">
+                          <input
+                            type="checkbox"
+                            checked={skipBuiltInAdultInstructions}
+                            onChange={(e) => updateLocalConfig({ skipBuiltInAdultInstructions: e.target.checked })}
+                            className="mt-0.5 size-3.5 shrink-0 accent-rose-600"
+                          />
+                          <span>跳过内置 18+ 附加段，完全由自定义 Prompt 控制风格（保留 H3 分镜与 @图片 绑定）</span>
+                        </label>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -811,7 +862,8 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                   <div className="inline-flex rounded-full border border-[var(--line)] bg-white p-0.5 text-[10px] font-semibold">
                     <button
                       type="button"
-                      onClick={() => setAssistFormat("h3_official")}
+                      aria-pressed={assistFormat === "h3_official"}
+                      onClick={() => updateLocalConfig({ format: "h3_official" })}
                       className={cn(
                         "rounded-full px-2 py-0.5 transition",
                         assistFormat === "h3_official"
@@ -823,7 +875,8 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                     </button>
                     <button
                       type="button"
-                      onClick={() => setAssistFormat("cn_storyboard")}
+                      aria-pressed={assistFormat === "cn_storyboard"}
+                      onClick={() => updateLocalConfig({ format: "cn_storyboard" })}
                       className={cn(
                         "rounded-full px-2 py-0.5 transition",
                         assistFormat === "cn_storyboard"
@@ -837,28 +890,64 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                   <button
                     type="button"
                     aria-label="18+ 成人向扩写"
-                    aria-pressed={assistNsfw}
-                    onClick={() => setAssistNsfw((prev) => !prev)}
-                    className="group inline-flex min-h-11 items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                    aria-pressed={adultModeEnabled}
+                    onClick={toggleAdultMode}
+                    className={cn(
+                      "inline-flex items-center whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]",
+                      adultModeEnabled
+                        ? "border-rose-400 bg-rose-50 text-rose-700"
+                        : "border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--accent)] hover:text-[var(--ink)]",
+                    )}
                   >
-                    <span
-                      className={cn(
-                        "whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-semibold transition",
-                        assistNsfw
-                          ? "border-rose-400 bg-rose-50 text-rose-700"
-                          : "border-[var(--line)] bg-white text-[var(--ink-soft)] group-hover:border-[var(--accent)] group-hover:text-[var(--ink)]",
-                      )}
-                    >
-                      {assistNsfw ? "18+ NSFW 已开启" : "18+ 成人向"}
-                    </span>
+                    18+ 成人向
                   </button>
                 </div>
               </div>
 
-              {assistNsfw ? (
-                <p className="mb-2 text-[11px] leading-relaxed text-rose-700">
-                  已开启 18+ 成人向扩写（仅限成年人合规创作；实际输出尺度由你接入的 API 模型策略决定）。
-                </p>
+              {adultModeEnabled ? (
+                <div className="mb-2 grid gap-1.5 rounded-lg border border-rose-200 bg-rose-50/90 p-2 text-rose-800">
+                  <div className="flex flex-wrap gap-1">
+                    {H3_ADULT_MODE_OPTIONS.filter(({ id }) => id !== "off").map(({ id, label }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={assistAdultMode === id}
+                        onClick={() => updateLocalConfig({ adultMode: id })}
+                        className={cn(
+                          "rounded-full border px-2 py-0.5 text-[11px] font-semibold transition",
+                          assistAdultMode === id
+                            ? "border-rose-700 bg-rose-700 text-white"
+                            : "border-rose-200 bg-white hover:border-rose-400",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] leading-relaxed">
+                    {assistAdultMode === "artistic"
+                      ? "用光影、剪影和眼神刻画成年角色之间自愿的亲密感。"
+                      : "直接描写成年角色自愿的亲密互动，细化动作和同期声。"}
+                  </p>
+                  <div className="flex flex-wrap gap-1">
+                    {H3_ADULT_QUICK_CHIPS.map((chip) => {
+                      const before = assistIdea.trimEnd();
+                      const nextIdea = before ? `${before}\n${chip.text}` : chip.text;
+                      const alreadyAdded = assistIdea.includes(chip.text);
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          disabled={alreadyAdded || nextIdea.length > MAX_ASSIST_IDEA_LENGTH}
+                          onClick={() => setAssistIdea(nextIdea)}
+                          className="rounded-full border border-rose-200 bg-white px-2 py-0.5 text-[10px] transition enabled:hover:border-rose-400 disabled:opacity-50"
+                        >
+                          {chip.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               ) : null}
 
               <div className="mb-2 flex flex-wrap gap-1">
@@ -866,7 +955,8 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setAssistStyle(item.id)}
+                    aria-pressed={assistStyle === item.id}
+                    onClick={() => updateLocalConfig({ style: item.id })}
                     className={cn(
                       "rounded-full border px-2 py-0.5 text-[10px] font-medium transition",
                       assistStyle === item.id
@@ -882,9 +972,13 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
               <textarea
                 value={assistIdea}
                 onChange={(e) => setAssistIdea(e.target.value)}
-                maxLength={2000}
+                maxLength={MAX_ASSIST_IDEA_LENGTH}
                 rows={2}
-                placeholder="说一句你的需求，如：雨夜霓虹巷口，@图片1 回头拔刀对峙，节奏紧凑带雷雨声和一句冷酷中文台词"
+                placeholder={
+                  adultModeEnabled
+                    ? "例如：雨夜窗边，两位成年角色相视靠近，暖色侧光下慢推眼神特写，留出雨声和轻缓呼吸。"
+                    : "说一句你的需求，如：雨夜霓虹巷口，@图片1 回头拔刀对峙，节奏紧凑带雷雨声和一句冷酷中文台词"
+                }
                 className="w-full resize-none rounded-lg border border-[var(--line)] bg-white px-2.5 py-2 text-xs leading-5 text-[var(--ink)] outline-none focus:border-[var(--accent)]"
               />
 
@@ -958,7 +1052,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
               ) : null}
 
               {assistError ? (
-                <p className="mt-2 text-[11px] font-medium text-rose-600">{assistError}</p>
+                <p role="alert" className="mt-2 text-[11px] font-medium text-rose-600">{assistError}</p>
               ) : null}
             </div>
           ) : null}

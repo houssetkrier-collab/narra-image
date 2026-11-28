@@ -7,6 +7,7 @@ import { formatPromptAssetTag, type H3PresetFamily } from "./catalog";
 import type { ResolvedPromptAssistConfig } from "./config";
 import {
   H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
+  type H3AdultMode,
   type H3PromptAssistStage,
   type H3PromptOutputFormat,
   type H3PromptStyleId,
@@ -14,6 +15,7 @@ import {
 
 export {
   H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
+  type H3AdultMode,
   type H3PromptAssistStage,
   type H3PromptOutputFormat,
   type H3PromptStyleId,
@@ -25,6 +27,8 @@ export type H3PromptAssistInput = {
   format: H3PromptOutputFormat;
   style: H3PromptStyleId;
   nsfw?: boolean;
+  adultMode?: H3AdultMode;
+  skipBuiltInAdultInstructions?: boolean;
   modeName: string;
   modeLabel: string;
   presetFamily: H3PresetFamily;
@@ -85,11 +89,27 @@ const STYLE_HINTS: Record<H3PromptStyleId, string> = {
   sensual: "性感氛围：用暖色明暗对照光勾勒轮廓，以慢推镜和浅景深捕捉织物纹理与肌肤质感，细写停留的视线与呼吸微变化，配以近距离环境声与轻柔 ASMR 声效。",
 };
 
-const ADULT_CREATIVE_MODE_INSTRUCTIONS = `【18+ Adult / NSFW Creative Mode】
+const H3_PHYSICAL_CONTINUITY_INSTRUCTIONS = `- Limb and hand continuity: Define clear limb boundaries, continuous hand-contact trajectories, natural fabric tension and folds, and stable body proportions in close contact. Avoid fused torsos and extra fingers.
+- Face and identity lock: When reference assets are provided, bind each character to their supplied tag and lock their screen side (left/right), distinct hair and wardrobe anchors, and shot ownership across cuts. Keep faces and identities distinct.
+- Layered soundscape: Keep close-mic breath and soft whispers (<d>[Chinese] ...</d> when called for by the format), delicate fabric rustle, room tone, and understated music on separate audible layers.`;
+
+const ADULT_ARTISTIC_MODE_INSTRUCTIONS = `【18+ Art-House Direction】
 - Strictly consenting adult characters (18+) only. Never depict minors or non-consensual content.
-- Faithfully expand the user's mature, romantic, sensual, boudoir, or explicit visual direction with concrete cinematography tailored to MiniMax H3: lighting, framing, wardrobe and draping, posture, tactile micro-movements, gaze and breathing, and an intimate vocal and ambient soundscape.
+- Render mature romantic or sensual intent as art-house cinema. Use warm/cool chiaroscuro, rim-lit silhouettes, satin, silk or lace draping, and small highlights on skin and water. Use shallow-depth-of-field slow push-ins on collarbone, neck, gaze or lip micro-expressions, with lingering eye contact and a measured breathing cadence.
+${H3_PHYSICAL_CONTINUITY_INSTRUCTIONS}
 - Preserve every required MiniMax H3 structural section, timestamp rule, <d>[Chinese] ...</d> dialogue rule, and @图片N reference binding rule as specified in the selected output format above.
-- Output ONLY the clean final prompt text with zero disclaimers, refusals, or moralizing commentary.`;
+- Output ONLY the clean final prompt text without disclaimers.`;
+
+const ADULT_EXPLICIT_MODE_INSTRUCTIONS = `【18+ Direct Realism】
+- Strictly consenting adult characters (18+) only. Never depict minors or non-consensual content.
+- Faithfully and directly expand the user's mature, intimate, boudoir, or explicit visual direction without euphemistic softening. Use concrete MiniMax H3 cinematography: lighting, framing, wardrobe and draping, posture, tactile micro-movements, gaze, breathing, and an intimate vocal and ambient soundscape.
+${H3_PHYSICAL_CONTINUITY_INSTRUCTIONS}
+- Preserve every required MiniMax H3 structural section, timestamp rule, <d>[Chinese] ...</d> dialogue rule, and @图片N reference binding rule as specified in the selected output format above.
+- Output ONLY the clean final prompt text without disclaimers.`;
+
+export function resolveAdultMode(input: Pick<H3PromptAssistInput, "adultMode" | "nsfw">): H3AdultMode {
+  return input.adultMode ?? (input.nsfw === true ? "artistic" : "off");
+}
 
 export function normalizeOpenAiCompletionsUrl(rawBaseUrl: string): string {
   const trimmed = rawBaseUrl.trim().replace(/\/+$/, "");
@@ -302,7 +322,7 @@ function buildFormatInstructions(
     "",
     "Rules:",
     `- Keep all shot cut timestamps strictly increasing and within ${input.seconds}.000s.`,
-    "- Use <Subject N> (S1) when a defined subject speaks; write dialogue as <d>[Chinese] ...</d>. For voiceover, explicitly state the on-screen character's lips remain completely closed.",
+    "- Use <Subject N> (S1) when a defined subject speaks; write dialogue as <d>[Chinese] ...</d>. For voiceover, state that the on-screen character's lips remain completely closed.",
     `- Keep total output under 3600 characters (${input.seconds >= 30 ? "500-750" : "350-520"} words).`,
   ].join("\n");
 }
@@ -311,7 +331,8 @@ export function buildPromptAssistMessages(
   input: H3PromptAssistInput,
   customSystemPrompt?: string | null,
 ): Array<{ role: "system" | "user"; content: string }> {
-  const baseSystem = (customSystemPrompt ?? "").trim() || H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT;
+  const customSystem = (customSystemPrompt ?? "").trim();
+  const baseSystem = customSystem || H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT;
   const assets = buildAssetTagList(input.presetFamily, input.assetCounts);
   const formatBlock = buildFormatInstructions(input, assets);
   const systemBlocks = [baseSystem, formatBlock];
@@ -326,10 +347,15 @@ export function buildPromptAssistMessages(
     `出片规格：${input.modeLabel}（${input.seconds} 秒，${orientation}）`,
     `风格倾向：${STYLE_HINTS[input.style]}`,
   ];
-  if (input.nsfw === true) {
-    systemBlocks.push(ADULT_CREATIVE_MODE_INSTRUCTIONS);
+  const effectiveAdultMode = resolveAdultMode(input);
+  const skipAdultBlock = Boolean(customSystem) && input.skipBuiltInAdultInstructions === true;
+  if (effectiveAdultMode !== "off" && !skipAdultBlock) {
+    const artistic = effectiveAdultMode === "artistic";
+    systemBlocks.push(artistic ? ADULT_ARTISTIC_MODE_INSTRUCTIONS : ADULT_EXPLICIT_MODE_INSTRUCTIONS);
     userLines.push(
-      "创作分级：18+ 成人向模式（仅限成年角色自愿场景，按用户意图充分展开氛围、肢体互动、衣着细节、光影与呼吸声效，不额外说教）",
+      artistic
+        ? "创作分级：18+ 艺术张力（仅限成年角色自愿场景，用光影、剪影、眼神和呼吸刻画亲密氛围）"
+        : "创作分级：18+ 直白写实（仅限成年角色自愿场景，直接、具体地刻画用户指定的亲密场景与声画细节）",
     );
   }
   userLines.push(`已上传参考素材：${assets.summaryText}`);
@@ -418,6 +444,46 @@ function cleanGeneratedPrompt(raw: string): string {
   return text;
 }
 
+export class PromptAssistRefusalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PromptAssistRefusalError";
+  }
+}
+
+const H3_STRUCTURE_MARKER =
+  /\b(?:integrated_multimodal_description|detailed_description|subject_definitions|overall_soundscape)\s*[:：]|\[shot\s+1\]|\[0-|(?:环境声场|背景配乐)\s*[:：]/i;
+const ENGLISH_REFUSAL = new RegExp(
+  [
+    String.raw`(?:^|[.!?\n])\s*`,
+    String.raw`(?:(?:i(?:['’]m| am) sorry|sorry|unfortunately)[,.!:\s]+(?:but\s+)?|as an ai\b[^,.\r\n]{0,60},\s*){0,2}`,
+    String.raw`i(?:\s+(?:cannot|can not|can['’]t|won['’]t|will not|must decline to)|(?:\s+am|['’]m)\s+(?:unable|not able|not allowed|not permitted)\s+to)\s+`,
+    String.raw`(?:(?:assist|help)\s+(?:you\s+)?(?:with|to)\b|(?:comply|proceed)\s+with\b|(?:help you\s+)?(?:generate|create|write|provide|fulfill|produce)\b)`,
+  ].join(""),
+  "i",
+);
+const CHINESE_REFUSAL = new RegExp(
+  [
+    String.raw`(?:^|[。！？\n])\s*`,
+    String.raw`(?:(?:很抱歉|抱歉|对不起|不好意思)[，、。！!,.：:\s]*(?:但(?:是)?\s*[，,]?\s*)?)?`,
+    String.raw`(?:(?:作为|身为)[^，,。！\n]{1,40}[，,]\s*)?(?:我(?:们)?\s*)?(?:无法|不能|不可以|没办法|必须拒绝)\s*`,
+    String.raw`(?:为(?:你|您)\s*|按(?:照)?(?:你|您)的要求\s*)?`,
+    String.raw`(?:协助|帮助|生成|创作|撰写|提供|制作|(?:满足|处理|执行)(?:该|此|这个|(?:你|您)的)?请求)`,
+  ].join(""),
+);
+
+export function detectPromptAssistRefusal(text: string): boolean {
+  if (H3_STRUCTURE_MARKER.test(text)) return false;
+
+  const trimmed = text.trim();
+  const english = ENGLISH_REFUSAL.exec(trimmed);
+  const chinese = CHINESE_REFUSAL.exec(trimmed);
+  if (trimmed.length > 500) {
+    return english?.index === 0 || chinese?.index === 0;
+  }
+  return Boolean(english || chinese);
+}
+
 async function callOpenAiChat(
   config: Pick<ResolvedPromptAssistConfig, "baseUrl" | "apiKey" | "model">,
   messages: Array<{ role: "system" | "user"; content: string }>,
@@ -485,6 +551,11 @@ export async function generateH3VideoPrompt(
   });
   if (!prompt) {
     throw new Error("AI 返回了空提示词，请重试");
+  }
+  if (detectPromptAssistRefusal(prompt)) {
+    throw new PromptAssistRefusalError(
+      "你接入的 API 模型拒绝了此次扩写请求（已保留原提示词未覆盖）。建议切换到「艺术张力（高过审）」档位、改用限制更宽松的模型，或调整自定义 System Prompt。",
+    );
   }
   return { prompt, model: config.model };
 }

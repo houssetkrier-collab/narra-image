@@ -6,6 +6,7 @@ import { getH3VideoConfig, type ResolvedPromptAssistConfig } from "@/lib/h3-vide
 import {
   consumeH3PromptAssistQuota,
   generateH3VideoPrompt,
+  PromptAssistRefusalError,
   testPromptAssistConnection,
 } from "@/lib/h3-video/prompt-assist";
 import { requireCurrentUserRecord } from "@/lib/server/current-user";
@@ -34,6 +35,8 @@ const promptAssistSchema = z.object({
     .enum(["cinematic", "short_drama", "anime", "action", "commercial", "documentary", "sensual"])
     .default("cinematic"),
   nsfw: z.boolean().default(false),
+  adultMode: z.enum(["off", "artistic", "explicit"]).optional(),
+  skipBuiltInAdultInstructions: z.boolean().default(false),
   modeName: z.string().trim().min(1).max(64).default("standard"),
   currentPrompt: z.string().max(4000).optional(),
   draftScript: z.string().max(4000).optional(),
@@ -118,6 +121,9 @@ export async function POST(request: Request) {
         format: body.format,
         style: body.style,
         nsfw: body.nsfw,
+        adultMode: body.adultMode,
+        skipBuiltInAdultInstructions:
+          usingUserApi && Boolean(body.userApi?.systemPrompt?.trim()) && body.skipBuiltInAdultInstructions,
         modeName: preset.name,
         modeLabel: preset.label,
         presetFamily: preset.family,
@@ -138,6 +144,9 @@ export async function POST(request: Request) {
       format: body.format,
     });
   } catch (error) {
+    if (error instanceof PromptAssistRefusalError) {
+      return jsonError(error.message, 422);
+    }
     const message = getErrorMessage(error);
     const status = message.includes("调用失败") || message.includes("AI 接口") ? 502 : 400;
     return jsonError(message, status);

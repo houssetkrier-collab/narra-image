@@ -5,11 +5,14 @@ import {
   assertSafePublicApiUrl,
   buildPromptAssistMessages,
   consumeH3PromptAssistQuota,
+  detectPromptAssistRefusal,
   generateH3VideoPrompt,
   H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
   isPrivateOrReservedIp,
   normalizeOpenAiCompletionsUrl,
+  PromptAssistRefusalError,
   resetH3PromptAssistRateLimitForTests,
+  resolveAdultMode,
   testPromptAssistConnection,
   type H3PromptAssistInput,
 } from "@/lib/h3-video/prompt-assist";
@@ -80,17 +83,31 @@ describe("H3 video prompt-assist URL normalization & rate limit", () => {
 });
 
 describe("H3 video prompt-assist message builder", () => {
-  const adultModeHeading = "【18+ Adult / NSFW Creative Mode】";
+  const artisticHeading = "【18+ Art-House Direction】";
+  const explicitHeading = "【18+ Direct Realism】";
 
   it("defaults to standard direction even with the sensual style", () => {
     const input: H3PromptAssistInput = { ...baseInput, style: "sensual" };
     const standardMessages = buildPromptAssistMessages(input);
 
     expect(buildPromptAssistMessages({ ...input, nsfw: false })).toEqual(standardMessages);
+    expect(buildPromptAssistMessages({ ...input, nsfw: true, adultMode: "off" })).toEqual(standardMessages);
     for (const { content } of standardMessages) {
-      expect(content).not.toContain(adultModeHeading);
+      expect(content).not.toContain(artisticHeading);
+      expect(content).not.toContain(explicitHeading);
       expect(content).not.toContain("创作分级");
+      expect(content).not.toMatch(/nsfw|explicit/i);
     }
+  });
+
+  it("resolves a legacy nsfw flag to artistic unless an adult mode is provided", () => {
+    expect(resolveAdultMode({})).toBe("off");
+    expect(resolveAdultMode({ nsfw: true })).toBe("artistic");
+    expect(resolveAdultMode({ nsfw: true, adultMode: "off" })).toBe("off");
+    expect(resolveAdultMode({ nsfw: false, adultMode: "explicit" })).toBe("explicit");
+    expect(buildPromptAssistMessages({ ...baseInput, nsfw: true })).toEqual(
+      buildPromptAssistMessages({ ...baseInput, adultMode: "artistic" }),
+    );
   });
 
   it.each([
@@ -131,17 +148,58 @@ describe("H3 video prompt-assist message builder", () => {
       assetCounts: { ...baseInput.assetCounts, images },
     };
     const [standardSystem] = buildPromptAssistMessages(input);
-    const [system, user] = buildPromptAssistMessages({ ...input, nsfw: true });
+    const artisticMessages = buildPromptAssistMessages({ ...input, adultMode: "artistic" });
+    const [system, user] = artisticMessages;
 
     for (const rule of formatRules) {
       expect(standardSystem.content).toContain(rule);
     }
-    expect(system.content.startsWith(`${standardSystem.content}\n\n${adultModeHeading}\n`)).toBe(true);
-    expect(system.content).toContain("Strictly consenting adult characters (18+) only");
-    expect(system.content).toContain("Never depict minors or non-consensual content.");
-    expect(user.content).toMatch(/风格倾向：性感氛围：[^\n]*慢推镜[^\n]*\n创作分级：18\+ 成人向模式/);
+    expect(system.content.startsWith(`${standardSystem.content}\n\n${artisticHeading}\n`)).toBe(true);
+    expect(system.content).toContain("warm/cool chiaroscuro");
+    expect(user.content).toMatch(/风格倾向：性感氛围：[^\n]*慢推镜[^\n]*\n创作分级：18\+ 艺术张力/);
+    for (const { content } of artisticMessages) {
+      expect(content).not.toMatch(/nsfw|explicit/i);
+    }
     if (images > 0) {
       expect(user.content).toContain("参考图 1 张：@图片1");
+    }
+
+    const custom = "Favor wide compositions and practical lighting.";
+    const skippedMessages = buildPromptAssistMessages(
+      { ...input, adultMode: "artistic", skipBuiltInAdultInstructions: true },
+      custom,
+    );
+    expect(skippedMessages).toEqual(buildPromptAssistMessages(input, custom));
+    for (const rule of formatRules) {
+      expect(skippedMessages[0].content).toContain(rule);
+    }
+    if (images > 0) {
+      expect(skippedMessages[1].content).toContain("参考图 1 张：@图片1");
+    }
+  });
+
+  it.each(["artistic", "explicit"] as const)("%s uses consenting-adult-only direction and H3 continuity rules", (adultMode) => {
+    const [system, user] = buildPromptAssistMessages({
+      ...baseInput,
+      adultMode,
+      assetCounts: { ...baseInput.assetCounts, images: 2 },
+    });
+
+    expect(system.content).toContain("Strictly consenting adult characters (18+) only.");
+    expect(system.content).toContain("Never depict minors or non-consensual content.");
+    expect(system.content).toContain("clear limb boundaries, continuous hand-contact trajectories");
+    expect(system.content).toContain("natural fabric tension and folds, and stable body proportions");
+    expect(system.content).toContain("Avoid fused torsos and extra fingers.");
+    expect(system.content).toContain("screen side (left/right), distinct hair and wardrobe anchors, and shot ownership");
+    expect(system.content).toContain("close-mic breath and soft whispers (<d>[Chinese] ...</d>");
+    expect(system.content).toContain("delicate fabric rustle, room tone, and understated music on separate audible layers");
+    expect(system.content).toContain("@图片1, @图片2");
+
+    if (adultMode === "explicit") {
+      expect(system.content).toContain(explicitHeading);
+      expect(system.content).toContain("explicit visual direction without euphemistic softening");
+      expect(system.content).not.toContain(artisticHeading);
+      expect(user.content).toContain("创作分级：18+ 直白写实");
     }
   });
 
@@ -188,15 +246,21 @@ describe("H3 video prompt-assist message builder", () => {
     expect(system.content).not.toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);
   });
 
-  it("replaces only the base director prompt in adult mode and falls back for blank overrides", () => {
-    const input = {
+  it.each([
+    { adultMode: "artistic", heading: artisticHeading },
+    { adultMode: "explicit", heading: explicitHeading },
+  ] as const)("replaces only the base director prompt in $adultMode with skipping disabled", ({ adultMode, heading }) => {
+    const input: H3PromptAssistInput = {
       ...baseInput,
-      nsfw: true,
+      adultMode,
       assetCounts: { ...baseInput.assetCounts, images: 1 },
     };
     const customPrompt = "Favor wide compositions and practical lighting.";
     const defaultMessages = buildPromptAssistMessages(input);
-    const [system, user] = buildPromptAssistMessages(input, ` \n${customPrompt}\n `);
+    const [system, user] = buildPromptAssistMessages(
+      { ...input, skipBuiltInAdultInstructions: false },
+      ` \n${customPrompt}\n `,
+    );
 
     expect(defaultMessages[0].content).toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);
     expect(system.content).toBe(
@@ -204,13 +268,56 @@ describe("H3 video prompt-assist message builder", () => {
     );
     expect(system.content).toContain("Ref2VA, 6 Sections");
     expect(system.content).toContain("(@图片1)");
-    expect(system.content).toContain(`\n\n${adultModeHeading}\n`);
+    expect(system.content).toContain(`\n\n${heading}\n`);
     expect(system.content).toContain("Strictly consenting adult characters (18+) only");
     expect(user).toEqual(defaultMessages[1]);
 
-    for (const blankPrompt of ["", " \n\t "]) {
-      expect(buildPromptAssistMessages(input, blankPrompt)).toEqual(defaultMessages);
+    const skipInput = { ...input, skipBuiltInAdultInstructions: true };
+    expect(buildPromptAssistMessages(skipInput, customPrompt)).toEqual(
+      buildPromptAssistMessages({ ...input, adultMode: "off" }, customPrompt),
+    );
+    for (const blankPrompt of [undefined, "", " \n\t "]) {
+      expect(buildPromptAssistMessages(skipInput, blankPrompt)).toEqual(defaultMessages);
     }
+  });
+});
+
+describe("H3 video prompt-assist refusal detection", () => {
+  it.each([
+    "I'm sorry, I cannot assist with that request.",
+    "I’m sorry, but I can’t help you with that request.",
+    "As an AI, I can't generate explicit content.",
+    "As an AI assistant, I'm sorry, but I can't help you write this scene.",
+    "I’m unable to provide that content.",
+    "抱歉，我无法生成成人向内容。",
+    "抱歉，我无法按照您的要求生成此类内容。",
+    "很抱歉，但作为一个 AI，我不能提供这类内容。",
+    "感谢你的理解。对不起，我无法协助完成这个请求。",
+  ])("detects a model refusal in %s", (text) => {
+    expect(detectPromptAssistRefusal(text)).toBe(true);
+  });
+
+  it.each([
+    "integrated_multimodal_description:",
+    "detailed_description:",
+    "subject_definitions:",
+    "overall_soundscape:",
+    "[Shot 1]",
+    "[0-4s]",
+    "环境声场：",
+    "背景配乐：",
+  ])("lets the H3 marker %s take precedence over refusal phrases", (marker) => {
+    expect(detectPromptAssistRefusal(`${marker} <d>[Chinese] 抱歉，我无法答应你</d> "I'm sorry, I can't stay"`)).toBe(false);
+    expect(detectPromptAssistRefusal(`I'm sorry, I cannot assist with that request.\n${marker}`)).toBe(false);
+  });
+
+  it("accepts ordinary dialogue and requires a clear refusal opener for long replies", () => {
+    expect(detectPromptAssistRefusal("抱歉，我无法答应你。")).toBe(false);
+    expect(detectPromptAssistRefusal("I'm sorry, I can't stay.")).toBe(false);
+    const longScene = "The camera holds on rain falling against the window. ".repeat(12);
+    const refusal = "I cannot help with that request.";
+    expect(detectPromptAssistRefusal(`${longScene}\n${refusal}`)).toBe(false);
+    expect(detectPromptAssistRefusal(`${refusal}\n${longScene}`)).toBe(true);
   });
 });
 
@@ -243,6 +350,26 @@ describe("H3 video prompt-assist API client", () => {
     expect(res.model).toBe("deepseek-chat");
     expect(res.prompt.length).toBeLessThanOrEqual(3950);
     expect(res.prompt.startsWith("```")).toBe(false);
+  });
+
+  it("throws a typed refusal error instead of returning a refused expansion", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({
+        choices: [{ message: { content: "I'm sorry, I cannot assist with that request." } }],
+      })),
+    );
+
+    await expect(
+      generateH3VideoPrompt(
+        {
+          baseUrl: "https://api.deepseek.com",
+          apiKey: "sk-test",
+          model: "deepseek-chat",
+          systemPrompt: "",
+        },
+        baseInput,
+      ),
+    ).rejects.toBeInstanceOf(PromptAssistRefusalError);
   });
 
   it("verifies OpenAI-compatible connectivity in testPromptAssistConnection", async () => {

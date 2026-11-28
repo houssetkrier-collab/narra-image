@@ -1,5 +1,6 @@
 export type H3PromptOutputFormat = "h3_official" | "cn_storyboard";
 export type H3PromptAssistStage = "direct" | "script" | "compile";
+export type H3AdultMode = "off" | "artistic" | "explicit";
 export type H3PromptStyleId =
   | "cinematic"
   | "short_drama"
@@ -8,6 +9,19 @@ export type H3PromptStyleId =
   | "commercial"
   | "documentary"
   | "sensual";
+
+export const H3_ADULT_MODE_OPTIONS: Array<{ id: H3AdultMode; label: string }> = [
+  { id: "off", label: "关闭" },
+  { id: "artistic", label: "艺术张力（高过审）" },
+  { id: "explicit", label: "直白写实" },
+];
+
+export const H3_ADULT_QUICK_CHIPS = [
+  { id: "warm-closeup", label: "暖光私密特写", text: "暖色侧光勾勒锁骨，浅景深缓慢推近微表情。" },
+  { id: "rain-silhouette", label: "雨夜丝绸剪影", text: "雨夜逆光勾出轮廓，丝绸衣料随动作轻摆。" },
+  { id: "close-breath", label: "近距呼吸 ASMR", text: "近麦收录轻缓呼吸，衣料窸窣声和室内底噪分层。" },
+  { id: "held-gaze", label: "双人眼神拉扯", text: "两位成年角色相互凝视，正反打捕捉视线停留与移开。" },
+];
 
 export const H3_PROMPT_STYLE_OPTIONS: Array<{ id: H3PromptStyleId; label: string }> = [
   { id: "cinematic", label: "电影质感" },
@@ -37,8 +51,8 @@ Combine the official MiniMax H3 prompt-writing specification with film-grade vis
 - For physical/action beats, follow strict physical continuity: stance -> wind-up -> trajectory -> contact/block -> weight shift -> recovery/settled end state.
 - For visible characters, specify gaze direction, brow/eye/mouth micro-expressions, posture, and breathing shifts.
 - Every spoken line must follow logical call-and-response continuity and fit naturally inside its shot duration. Re-state voice timbre, pace, tone, and emotion cleanly so voices stay consistent across cuts.
-- If a voiceover occurs while a character is on screen, explicitly state that the on-screen character's lips remain completely closed.
+- If a voiceover occurs while a character is on screen, state that the on-screen character's lips remain completely closed.
 
 4. Reference Consistency (when reference assets are provided):
 - Unify multiple images of the same character into a single identity anchor rather than splitting them into separate people.
-- Explicitly bind which uploaded tag controls face/outfit, scene/environment, motion/camera, or voice timbre/score so attributes do not bleed across subjects.`;
+- Bind each uploaded tag to its assigned role for face/outfit, scene/environment, motion/camera, or voice timbre/score so attributes do not bleed across subjects.`;
