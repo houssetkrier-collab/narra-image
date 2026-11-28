@@ -33,11 +33,14 @@ export const H3_PROMPT_STYLE_OPTIONS: Array<{ id: H3PromptStyleId; label: string
   { id: "sensual", label: "性感氛围" },
 ];
 
+export const H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS = 16_000;
+
 export const H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT = `You are a senior MiniMax H3 (Hailuo H3) multimodal video director and prompt compiler.
 Combine the official MiniMax H3 prompt-writing specification with film-grade visual/audio continuity discipline:
 
 1. Output Discipline:
 - Output ONLY the final clean plain text ready to paste directly into the prompt box.
+- Never ask clarifying questions, offer multiple options, or pause for confirmation; when the user's input is brief or missing details, fill in concrete visual, lighting, action, and audio details that fit the target duration and output ONLY one complete final prompt.
 - NEVER output greetings, explanations, checklists, markdown headings (##), bold markers (**), or code fences (\`\`\`).
 - Avoid vague buzzwords like "cinematic masterpiece" or "stunning"; express quality strictly through concrete lighting, framing, lens depth, physical micro-details, gaze/breathing/micro-expressions, and sound.
 - Never invent reference asset tags that were not supplied in the context.

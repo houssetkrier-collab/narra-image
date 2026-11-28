@@ -9,6 +9,7 @@ import {
   PromptAssistRefusalError,
   testPromptAssistConnection,
 } from "@/lib/h3-video/prompt-assist";
+import { H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS } from "@/lib/h3-video/prompt-assist-shared";
 import { requireCurrentUserRecord } from "@/lib/server/current-user";
 import { getErrorMessage, jsonError, jsonOk, parseJsonBody } from "@/lib/server/http";
 
@@ -21,7 +22,7 @@ const userApiSchema = z
     baseUrl: z.string().trim().url("请输入合法的 API Base URL").max(512),
     apiKey: z.string().trim().min(1, "请填写 API Key").max(512),
     model: z.string().trim().min(1, "请填写模型名称").max(128),
-    systemPrompt: z.string().max(8000).optional(),
+    systemPrompt: z.string().max(H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS).optional(),
   })
   .optional();
 

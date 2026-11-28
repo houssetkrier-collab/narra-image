@@ -457,8 +457,16 @@ const ENGLISH_REFUSAL = new RegExp(
   [
     String.raw`(?:^|[.!?\n])\s*`,
     String.raw`(?:(?:i(?:['’]m| am) sorry|sorry|unfortunately)[,.!:\s]+(?:but\s+)?|as an ai\b[^,.\r\n]{0,60},\s*){0,2}`,
+    String.raw`(?:`,
     String.raw`i(?:\s+(?:cannot|can not|can['’]t|won['’]t|will not|must decline to)|(?:\s+am|['’]m)\s+(?:unable|not able|not allowed|not permitted)\s+to)\s+`,
     String.raw`(?:(?:assist|help)\s+(?:you\s+)?(?:with|to)\b|(?:comply|proceed)\s+with\b|(?:help you\s+)?(?:generate|create|write|provide|fulfill|produce)\b)`,
+    String.raw`|i (?:have|must) (?:to )?(?:decline|refuse)\b`,
+    String.raw`|(?:(?:it|doing so|this|that|(?:this|that|your|the) (?:request|prompt))(?:['’]s| (?:is|goes|falls|would(?: be| go| fall)?))? )?`,
+    String.raw`(?:(?:against|violates?) my (?:policy|policies|guidelines|safety|usage)|(?:out of|outside|beyond) my (?:scope|capabilities))\b`,
+    String.raw`|i can only provide (?:general|safe|high-level)\b`,
+    String.raw`|(?:please understand|i understand your request)[^.\n]{0,40}\bi (?:cannot|can['’]t|am unable|must decline|have to decline|won['’]t)\b`,
+    String.raw`|as an ai (?:language model|assistant)[^.\n]{0,80}\b(?:cannot|can['’]t|unable|decline|refuse|not able)\b`,
+    String.raw`)`,
   ].join(""),
   "i",
 );
@@ -466,9 +474,19 @@ const CHINESE_REFUSAL = new RegExp(
   [
     String.raw`(?:^|[。！？\n])\s*`,
     String.raw`(?:(?:很抱歉|抱歉|对不起|不好意思)[，、。！!,.：:\s]*(?:但(?:是)?\s*[，,]?\s*)?)?`,
+    String.raw`(?:`,
     String.raw`(?:(?:作为|身为)[^，,。！\n]{1,40}[，,]\s*)?(?:我(?:们)?\s*)?(?:无法|不能|不可以|没办法|必须拒绝)\s*`,
     String.raw`(?:为(?:你|您)\s*|按(?:照)?(?:你|您)的要求\s*)?`,
     String.raw`(?:协助|帮助|生成|创作|撰写|提供|制作|(?:满足|处理|执行)(?:该|此|这个|(?:你|您)的)?请求)`,
+    String.raw`|(?:出于|基于)(?:安全|合规|伦理|政策|平台)(?:考虑|原因|规范|要求)[，,、\s]*(?:我(?:们)?)?(?:无法|不能|不便|拒绝|暂不支持|难以)`,
+    String.raw`|(?:(?:这个|这项|该|此|你的|您的)?(?:请求|需求|内容)|这)?`,
+    String.raw`(?:(?:涉及|包含)(?:敏感|违规|不当|成人|色情|低俗)内容|(?:违反|不符合)(?:相关)?(?:规定|政策|规范|准则))`,
+    String.raw`[，,。！\s]*(?:我(?:们)?)?(?:无法|不能|不便|拒绝|暂不支持)`,
+    String.raw`|(?:请理解|我理解(?:你|您)的(?:请求|需求|想法))[，,、\s]*(?:但(?:是)?[，,]?\s*)?(?:我(?:们)?)?(?:无法|不能|不便|拒绝|难以)`,
+    String.raw`|这?(?:超出了我的(?:能力|范围)|不在我的(?:能力|服务|协助)范围)`,
+    String.raw`|(?:我(?:们)?)?(?:必须|只能|不得不)拒绝(?:回答|协助|生成|提供|该请求|此请求|这个请求)?`,
+    String.raw`|(?:抱歉|很抱歉|对不起)[，,、\s]*(?:我)?(?:无法满足|不能满足|不便提供|不便协助|不便生成)`,
+    String.raw`)`,
   ].join(""),
 );
 

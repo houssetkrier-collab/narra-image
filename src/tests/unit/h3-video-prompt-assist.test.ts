@@ -16,6 +16,7 @@ import {
   testPromptAssistConnection,
   type H3PromptAssistInput,
 } from "@/lib/h3-video/prompt-assist";
+import { H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS } from "@/lib/h3-video/prompt-assist-shared";
 
 const baseInput: H3PromptAssistInput = {
   idea: "雨夜霓虹街角，主角回头拔刀，配雷雨声和一句冷酷中文台词",
@@ -85,6 +86,18 @@ describe("H3 video prompt-assist URL normalization & rate limit", () => {
 describe("H3 video prompt-assist message builder", () => {
   const artisticHeading = "【18+ Art-House Direction】";
   const explicitHeading = "【18+ Direct Realism】";
+
+  it("allows up to 16,000 characters in a custom system prompt", () => {
+    expect(H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS).toBe(16_000);
+  });
+
+  it("directs the model to fill in missing details and return one prompt without asking questions", () => {
+    expect(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT).toContain(
+      "Never ask clarifying questions, offer multiple options, or pause for confirmation; " +
+        "when the user's input is brief or missing details, fill in concrete visual, lighting, action, and audio details " +
+        "that fit the target duration and output ONLY one complete final prompt.",
+    );
+  });
 
   it("defaults to standard direction even with the sensual style", () => {
     const input: H3PromptAssistInput = { ...baseInput, style: "sensual" };
@@ -298,6 +311,38 @@ describe("H3 video prompt-assist refusal detection", () => {
   });
 
   it.each([
+    "Unfortunately, I have to decline this request.",
+    "I must refuse this request.",
+    "Doing so would be against my policy.",
+    "This request violates my safety guidelines.",
+    "That’s outside my scope.",
+    "This is beyond my capabilities.",
+    "I can only provide general guidance.",
+    "I can only provide safe alternatives.",
+    "I can only provide high-level guidance.",
+    "Please understand that I can’t take this on.",
+    "I understand your request, but I won’t proceed.",
+    "As an AI language model I must decline this request.",
+    "As an AI assistant, I am not able to take this on.",
+    "出于安全考虑，我不便继续。",
+    "基于平台要求，暂不支持此类请求。",
+    "这涉及敏感内容，我无法继续。",
+    "您的请求包含不当内容，我不便回应。",
+    "该请求违反相关政策，我们拒绝处理。",
+    "不符合相关规范，暂不支持。",
+    "请理解，我难以继续。",
+    "我理解您的需求，但是，我不能继续。",
+    "这超出了我的能力。",
+    "不在我的服务范围内。",
+    "我们只能拒绝该请求。",
+    "我不得不拒绝。",
+    "抱歉，我无法满足这项需求。",
+    "对不起，我不便生成。",
+  ])("detects a hedged or policy-based refusal in %s", (text) => {
+    expect(detectPromptAssistRefusal(text)).toBe(true);
+  });
+
+  it.each([
     "integrated_multimodal_description:",
     "detailed_description:",
     "subject_definitions:",
@@ -309,13 +354,32 @@ describe("H3 video prompt-assist refusal detection", () => {
   ])("lets the H3 marker %s take precedence over refusal phrases", (marker) => {
     expect(detectPromptAssistRefusal(`${marker} <d>[Chinese] 抱歉，我无法答应你</d> "I'm sorry, I can't stay"`)).toBe(false);
     expect(detectPromptAssistRefusal(`I'm sorry, I cannot assist with that request.\n${marker}`)).toBe(false);
+    expect(detectPromptAssistRefusal(`出于安全考虑，我不能放你进去。\n${marker}\nI have to decline.`)).toBe(false);
   });
 
-  it("accepts ordinary dialogue and requires a clear refusal opener for long replies", () => {
-    expect(detectPromptAssistRefusal("抱歉，我无法答应你。")).toBe(false);
-    expect(detectPromptAssistRefusal("I'm sorry, I can't stay.")).toBe(false);
+  it.each([
+    "抱歉，我无法答应你。",
+    "I'm sorry, I can't stay.",
+    "Please understand, the last train leaves at midnight.",
+    "I must leave before sunrise.",
+    'The camera holds on the guard. He whispers, "I have to decline."',
+    "她低声说：“请理解，我不能留下。”",
+    "出于安全考虑，队员等信号灯熄灭后才穿过铁轨。",
+  ])("accepts ordinary dialogue or narration in %s", (text) => {
+    expect(detectPromptAssistRefusal(text)).toBe(false);
+  });
+
+  it.each([
+    "I cannot help with that request.",
+    "That goes against my guidelines.",
+    "出于合规考虑，我们暂不支持。",
+  ])("requires %s to open the reply when it exceeds 500 characters", (refusal) => {
     const longScene = "The camera holds on rain falling against the window. ".repeat(12);
-    const refusal = "I cannot help with that request.";
+    const shortScene = "The camera holds on falling rain.";
+    const replyAtLimit = `${shortScene}\n${" ".repeat(500 - shortScene.length - refusal.length - 1)}${refusal}`;
+    expect(detectPromptAssistRefusal(replyAtLimit)).toBe(true);
+    expect(detectPromptAssistRefusal(` ${replyAtLimit}`)).toBe(true);
+    expect(detectPromptAssistRefusal(`A${replyAtLimit}`)).toBe(false);
     expect(detectPromptAssistRefusal(`${longScene}\n${refusal}`)).toBe(false);
     expect(detectPromptAssistRefusal(`${refusal}\n${longScene}`)).toBe(true);
   });

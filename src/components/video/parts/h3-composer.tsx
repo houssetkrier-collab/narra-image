@@ -28,6 +28,7 @@ import {
   H3_ADULT_MODE_OPTIONS,
   H3_ADULT_QUICK_CHIPS,
   H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
+  H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS,
   H3_PROMPT_STYLE_OPTIONS,
   type H3AdultMode,
   type H3PromptAssistStage,
@@ -811,14 +812,14 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
                       <textarea
                         aria-label="自定义 System Prompt（选填）"
                         rows={3}
-                        maxLength={8000}
+                        maxLength={H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS}
                         value={userSystemPrompt}
                         onChange={(e) => updateLocalConfig({ systemPrompt: e.target.value })}
                         placeholder="留空使用默认 MiniMax H3 导演模板；填写后仅保存在本地浏览器 localStorage，后台不收录，请求时覆盖默认基础导演指令（仍会自动保留 H3 分镜格式与素材标签对齐）。"
                         className="w-full resize-y rounded-md border border-[var(--line)] bg-white px-2 py-1.5 text-[11px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                       />
                       <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-soft)]">
-                        <span className="tabular-nums">{userSystemPrompt.length}/8000</span>
+                        <span className="tabular-nums">{userSystemPrompt.length}/{H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS}</span>
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
