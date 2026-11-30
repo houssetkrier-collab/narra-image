@@ -10,6 +10,12 @@ export const H3_DIRECTOR_SECTION_HEADERS = [
   "non_diegetic_music:",
 ] as const;
 
+export const H3_BASE_SECTION_HEADERS = [
+  "integrated_multimodal_description:",
+  "overall_soundscape:",
+  "non_diegetic_music:",
+] as const;
+
 export const H3_SUBPART_SEPARATOR = "---------";
 
 export type H3LintSeverity = "error" | "warn";
@@ -41,6 +47,7 @@ export type H3ParsedDialogue = {
 export type H3ParsedShot = {
   number: number;
   time: string;
+  hasExplicitTime: boolean;
   seconds: number | null;
   summary: string;
   dialogues: H3ParsedDialogue[];
@@ -56,19 +63,28 @@ export type H3ParsedSubPart = {
 
 export type H3ParsedDirectorPrompt = {
   isDirectorFormat: boolean;
+  isBaseFormat: boolean;
   subjects: Array<{ number: string; description: string }>;
   subParts: H3ParsedSubPart[];
 };
 
+// Supports both multi-line ref-en.txt (`\n[Shot 2] At 00:05.200, ...`) and inline base-en.txt (`...glow. [Shot 2] At 00:04.500, ...`),
+// while avoiding false splits on inline references like `from [Shot 1]`.
 const SHOT_BLOCK_RE =
-  /\[Shot\s+(\d+)\](?:\s*At\s*(\d{1,2}:\d{2}(?:\.\d{1,3})?|\d+(?:\.\d{1,3})?))?\s*:?\s*([\s\S]*?)(?=(?:\r?\n\s*\[Shot\s+\d+\]|\r?\n\s*SET LOCK|\r?\n\s*APPEARANCE\s*&|\r?\n\s*STYLE TAIL|\r?\n\s*overall_soundscape\s*:|$))/gi;
+  /\[Shot\s+(\d+)\](?:\s*At\s*(\d{1,2}:\d{2}(?:\.\d{1,3})?|\d+(?:\.\d{1,3})?))?\s*[:,]?\s*([\s\S]*?)(?=(?:\r?\n\s*\[Shot\s+\d+\]|(?<=[.!?。！？"'”’」』>])\s+\[Shot\s+\d+\]|\r?\n\s*(?:SET LOCK|APPEARANCE\s*&|STYLE TAIL|overall_soundscape\s*:)|$))/gi;
 
 const CN_SHOT_RE =
   /\[(\d+(?:\.\d+)?)\s*[-–~至到]\s*(\d+(?:\.\d+)?)\s*s?\]\s*([\s\S]*?)(?=(?:\r?\n\s*\[\d+(?:\.\d+)?\s*[-–~至到]|\r?\n\s*环境声场\s*[:：]|$))/gi;
 
-const DIALOGUE_TAG_RE = /(?:(\(S\d+\))\s*(?:says\s*)?:?\s*)?<d>(?:\[[^\]]+\]\s*)?([\s\S]*?)<\/d>/gi;
+const DIALOGUE_TAG_RE =
+  /(?:(\(S\d+(?:\s*,\s*S\d+)*\))[^<\n]{0,140}?)?<d>(?:\[[^\]]+\]\s*)?([\s\S]*?)<\/d>/gi;
 
 const SUBPART_SPLIT_RE = /^\s*-{9}\s*$/m;
+
+const BUZZWORD_RE =
+  /\b(?:masterpiece|best quality|ultra[\s-]?hd|8k|4k ultra|award[\s-]?winning|stunning visuals|cinematic quality|hyper[\s-]?detailed)\b/gi;
+
+const DECORATIVE_DIALOGUE_PUNCT_RE = /(?:~~+|•|●|★|☆|\p{Extended_Pictographic})/u;
 
 export function cleanDirectorOutput(raw: string): string {
   let text = raw
@@ -174,16 +190,25 @@ export function extractDirectorSection(text: string, startHeader: string, nextHe
   return match?.[1]?.trim() ?? "";
 }
 
+export function isH3BasePrompt(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return (
+    /^\s*integrated_multimodal_description:/im.test(trimmed) &&
+    !/^\s*subject_definitions:/im.test(trimmed)
+  );
+}
+
 export function isH3DirectorPrompt(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  return /^(?:subject_definitions:|detailed_description:|integrated_multimodal_description:|<Subject\s+\d+>|\[Shot\s+\d+\]\s*(?:At\s+\d|:))/im.test(
+  return /^(?:subject_definitions:|detailed_description:|integrated_multimodal_description:|<Subject\s+\d+>|\[Shot\s+\d+\](?:\s*At\s+\d|\s*[:\w]))/im.test(
     trimmed,
   );
 }
 
 export function parseTimecodeToSeconds(raw: string): number | null {
-  const trimmed = raw.trim().replace(/[:.]+$/, "");
+  const trimmed = raw.trim().replace(/[:.,]+$/, "");
   if (!trimmed) return null;
   const parts = trimmed.split(":");
   if (parts.some((p) => p.length === 0)) return null;
@@ -214,6 +239,7 @@ export function countHanChars(text: string): number {
 export function parseH3DirectorPrompt(text: string): H3ParsedDirectorPrompt {
   const trimmed = text.trim();
   const directorFormat = isH3DirectorPrompt(trimmed);
+  const baseFormat = isH3BasePrompt(trimmed);
 
   const seenSubjects = new Set<string>();
   const subjects: Array<{ number: string; description: string }> = [];
@@ -235,7 +261,9 @@ export function parseH3DirectorPrompt(text: string): H3ParsedDirectorPrompt {
       const shots: H3ParsedShot[] = [];
       for (const match of detailed.matchAll(SHOT_BLOCK_RE)) {
         const number = Number(match[1]);
-        const time = match[2]?.trim() || (number === 1 ? "00:00.000" : "");
+        const rawTime = match[2]?.trim() ?? "";
+        const hasExplicitTime = rawTime.length > 0;
+        const time = rawTime || (number === 1 ? "00:00.000" : "");
         const body = (match[3] ?? "").trim();
         const dialogues: H3ParsedDialogue[] = [];
         for (const dMatch of body.matchAll(DIALOGUE_TAG_RE)) {
@@ -254,6 +282,7 @@ export function parseH3DirectorPrompt(text: string): H3ParsedDirectorPrompt {
         shots.push({
           number,
           time,
+          hasExplicitTime,
           seconds: time ? parseTimecodeToSeconds(time) : null,
           summary,
           dialogues,
@@ -275,7 +304,7 @@ export function parseH3DirectorPrompt(text: string): H3ParsedDirectorPrompt {
       return { index: idx, summary, shots, soundscape, music };
     });
 
-    return { isDirectorFormat: true, subjects, subParts };
+    return { isDirectorFormat: true, isBaseFormat: baseFormat, subjects, subParts };
   }
 
   // Fallback parser for Chinese storyboard format `[0-4s] ...`
@@ -294,6 +323,7 @@ export function parseH3DirectorPrompt(text: string): H3ParsedDirectorPrompt {
     cnShots.push({
       number: seq++,
       time: `${match[1]}-${match[2]}s`,
+      hasExplicitTime: true,
       seconds: Number.isFinite(startSec) ? startSec : null,
       summary: body.replace(/\s+/g, " ").slice(0, 120),
       dialogues: cnDialogues,
@@ -304,6 +334,7 @@ export function parseH3DirectorPrompt(text: string): H3ParsedDirectorPrompt {
 
   return {
     isDirectorFormat: false,
+    isBaseFormat: false,
     subjects,
     subParts: cnShots.length > 0 ? [{ index: 0, summary: "", shots: cnShots, soundscape, music }] : [],
   };
@@ -323,11 +354,12 @@ export function lintH3DirectorPrompt(
   const chars = trimmed.length;
   const is30s = options.seconds >= 30;
   const isCn = options.format === "cn_storyboard" && !isH3DirectorPrompt(trimmed);
+  const isBase = !isCn && (isH3BasePrompt(trimmed) || (options.format === "h3_base" && !/^\s*subject_definitions:/im.test(trimmed)));
   const presetFamily = options.presetFamily ?? "recipe";
 
-  const softMin = isCn ? (is30s ? 400 : 220) : is30s ? 3_600 : 1_600;
-  const softMax = isCn ? (is30s ? 1_200 : 700) : is30s ? 10_500 : 5_200;
-  const hardMax = isCn ? 2_400 : is30s ? 12_000 : 6_000;
+  const softMin = isCn ? (is30s ? 400 : 220) : isBase ? (is30s ? 2_000 : 700) : is30s ? 3_200 : 1_400;
+  const softMax = isCn ? (is30s ? 1_200 : 700) : isBase ? (is30s ? 6_500 : 3_400) : is30s ? 10_200 : 4_800;
+  const hardMax = isCn ? 2_400 : isBase ? (is30s ? 9_000 : 5_200) : is30s ? 12_000 : 6_500;
 
   const issues: H3PromptLintIssue[] = [];
   const push = (id: string, severity: H3LintSeverity, message: string, autoFixHint: string) => {
@@ -366,11 +398,11 @@ export function lintH3DirectorPrompt(
       "chars_under_soft_min",
       "warn",
       `偏短（建议 ≥ ${softMin.toLocaleString()} 字，细节可能不够稳）`,
-      `Enrich camera blocking, lighting Kelvin, micro-expressions, and timecoded foley so the prompt reaches at least ${softMin} characters.`,
+      `Enrich camera blocking, lighting Kelvin, micro-expressions, and physical foley so the prompt reaches at least ${softMin} characters.`,
     );
   }
 
-  // Check asset tags (out-of-range = error, unreferenced uploaded image = warn)
+  // Check asset tags (out-of-range = error, unreferenced uploaded asset = warn)
   const sanitized = sanitizeOutOfRangeAssetTags(trimmed, options.assetCounts, presetFamily);
   if (sanitized.strippedTags.length > 0) {
     const unique = [...new Set(sanitized.strippedTags)];
@@ -400,7 +432,7 @@ export function lintH3DirectorPrompt(
       "asset_tag_unused",
       "warn",
       `已上传但未在提示词中绑定：${missingUploadedTags.join("、")}`,
-      `Bind every uploaded reference tag (${missingUploadedTags.join(", ")}) explicitly into subject_definitions and relevant shots.`,
+      `Bind every uploaded reference tag (${missingUploadedTags.join(", ")}) clearly into ${isBase ? "integrated_multimodal_description (or the opening alignment line)" : "subject_definitions and relevant shots"}.`,
     );
   }
 
@@ -410,13 +442,14 @@ export function lintH3DirectorPrompt(
   if (!isCn) {
     const rawSplitCount = trimmed.split(SUBPART_SPLIT_RE).length;
     const subParts = splitH3SubParts(trimmed);
+    const requiredHeaders = isBase ? H3_BASE_SECTION_HEADERS : H3_DIRECTOR_SECTION_HEADERS;
 
     if (is30s && (subParts.length !== 2 || rawSplitCount !== 2)) {
       push(
         "subpart_split_30s",
         "error",
         "30 秒模式需以独立分隔行 --------- 拆成 SUB-PART 1 与 SUB-PART 2 两半段",
-        "Restructure the 30s prompt into SUB-PART 1 (0-15s), one standalone --------- line, and SUB-PART 2 (15-30s), each with all six complete sections and 00:00.000-00:15.000 timecodes.",
+        `Restructure the 30s prompt into SUB-PART 1 (0-15s), one standalone --------- line, and SUB-PART 2 (15-30s), each with all ${requiredHeaders.length} required sections and cut timestamps below 00:15.000.`,
       );
     }
     if (!is30s && subParts.length > 1) {
@@ -424,13 +457,13 @@ export function lintH3DirectorPrompt(
         "subpart_extra_15s",
         "warn",
         "15 秒模式无需 --------- 双半段分隔行",
-        "Merge into one single 15s six-section unit without a --------- separator.",
+        "Merge into one single 15s unit without a --------- separator.",
       );
     }
 
     for (const [idx, part] of subParts.entries()) {
       const lines = part.split(/\r?\n/).map((line) => line.trim());
-      const missing = H3_DIRECTOR_SECTION_HEADERS.filter(
+      const missing = requiredHeaders.filter(
         (header) => !lines.some((line) => line.toLowerCase().startsWith(header)),
       );
       if (missing.length > 0) {
@@ -439,34 +472,82 @@ export function lintH3DirectorPrompt(
           `missing_headers_${idx}`,
           "error",
           `${prefix}缺少区块：${missing.join("、")}`,
-          `Add the missing required H3 sections (${missing.join(", ")}) in the exact six-section order.`,
+          `Add the missing required H3 sections (${missing.join(", ")}) in the exact official order.`,
+        );
+      }
+
+      // Official ref-en.txt §5.4: never write (S1)/(S2) inside retention_analysis
+      if (!isBase) {
+        const retention = extractDirectorSection(part, "retention_analysis:", "detailed_description:");
+        if (retention && /\(S\d+(?:\s*,\s*S\d+)*\)/.test(retention)) {
+          const prefix = is30s ? `半段 ${idx + 1} ` : "";
+          push(
+            `speaker_id_in_retention_${idx}`,
+            "warn",
+            `${prefix}retention_analysis 不应包含说话人编号 (S1)/(S2)`,
+            "Remove (S1)/(S2) speaker IDs from retention_analysis per official MiniMax H3 ref-en.txt rules; keep (Sx) only in subject_definitions audio bindings and detailed_description.",
+          );
+        }
+      }
+
+      // Official base-en.txt §4.6 / Reddit pitfall: never put <d> dialogue into overall_soundscape or non_diegetic_music
+      const soundscapeSection = extractDirectorSection(
+        part,
+        "overall_soundscape:",
+        "non_diegetic_music:",
+      );
+      const musicSection = extractDirectorSection(part, "non_diegetic_music:");
+      if (/<d>/i.test(soundscapeSection) || /<d>/i.test(musicSection)) {
+        const prefix = is30s ? `半段 ${idx + 1} ` : "";
+        push(
+          `dialogue_in_soundscape_${idx}`,
+          "warn",
+          `${prefix}台词标签 <d> 不应出现在声景或配乐区块（易诱发串词/乱张嘴）`,
+          "Move all spoken <d> lines (including off-screen voiceover) into detailed_description / integrated_multimodal_description; keep overall_soundscape strictly for ambient sound, foley, and non-verbal audio.",
         );
       }
     }
 
-    // Timecode monotonicity and upper bound check per sub-part (15s per unit)
+    // Timecode monotonicity, upper bound, Shot 1 start, and Shot 2+ cut timestamp checks
     const unitMaxSeconds = is30s && parsed.subParts.length === 2 ? 15 : options.seconds;
     for (const part of parsed.subParts) {
       let prevSec = -1;
+      let missingCutWarned = false;
       for (const shot of part.shots) {
+        const prefix = parsed.subParts.length > 1 ? `半段 ${part.index + 1} ` : "";
+        if (shot.number === 1 && shot.seconds !== null && shot.seconds > 0) {
+          push(
+            `shot1_nonzero_timecode_${part.index}`,
+            "warn",
+            `${prefix}[Shot 1] 起始时间不为 00:00.000（官方建议首镜不加时间码）`,
+            "Remove the non-zero timestamp on [Shot 1] so the opening shot starts cleanly at 0.00s per official MiniMax H3 syntax.",
+          );
+        }
+        if (shot.number >= 2 && !shot.hasExplicitTime && !missingCutWarned) {
+          missingCutWarned = true;
+          push(
+            `missing_cut_timecode_${part.index}_${shot.number}`,
+            "warn",
+            `${prefix}[Shot ${shot.number}] 缺少切镜时间码（如 At 00:04.500,）`,
+            `Add a strictly increasing cut timestamp like "[Shot ${shot.number}] At 00:04.500, the shot cuts to..." below ${unitMaxSeconds}.000s.`,
+          );
+        }
         if (shot.seconds === null) continue;
         if (shot.seconds < prevSec || (prevSec >= 0 && shot.seconds === prevSec)) {
-          const prefix = parsed.subParts.length > 1 ? `半段 ${part.index + 1} ` : "";
           push(
             `timecode_order_${part.index}_${shot.number}`,
             "error",
             `${prefix}[Shot ${shot.number}] 时间码 ${shot.time} 未严格递增`,
-            `Fix shot timecodes in ${prefix || "detailed_description"} so every [Shot N] timestamp strictly increases starting from 00:00.000.`,
+            `Fix shot timecodes in ${prefix || "the shot timeline"} so every cut timestamp strictly increases from [Shot 1].`,
           );
           break;
         }
         if (shot.seconds >= unitMaxSeconds) {
-          const prefix = parsed.subParts.length > 1 ? `半段 ${part.index + 1} ` : "";
           push(
             `timecode_overflow_${part.index}_${shot.number}`,
             "error",
             `${prefix}[Shot ${shot.number}] 时间码 ${shot.time} 超出 ${unitMaxSeconds}s 上限`,
-            `Keep all shot start timestamps strictly below ${unitMaxSeconds}.000s (reset SUB-PART 2 timecodes to 00:00.000-00:15.000).`,
+            `Keep all shot cut timestamps strictly below ${unitMaxSeconds}.000s (reset SUB-PART 2 timestamps below 00:15.000).`,
           );
           break;
         }
@@ -479,26 +560,30 @@ export function lintH3DirectorPrompt(
         "no_shots_detected",
         "error",
         "未检测到 [Shot 1] 分镜结构",
-        "Format shots explicitly as [Shot 1] At 00:00.000:, [Shot 2] At 00:04.000:, etc. inside detailed_description.",
+        `Format shots as [Shot 1] ..., [Shot 2] At 00:04.500, the shot cuts to... inside ${isBase ? "integrated_multimodal_description" : "detailed_description"}.`,
       );
     }
 
-    // Non-protocol angle brackets check
+    // Non-protocol angle brackets check (includes official <cutoff> / <|cutoff|> tokens)
     const rawTags = trimmed.match(/<[^>]+>/g) ?? [];
     const invalidAngleTags = rawTags.filter(
-      (tag) => !/^<(?:Subject\s+\d+|\/?d|scenetrans|Picture\s+\d+)>$/i.test(tag),
+      (tag) =>
+        !/^<(?:Subject\s+\d+|\/?d|scenetrans|cutoff|\|cutoff\||Picture\s+\d+|Video\s+\d+|Audio\s+\d+)>$/i.test(
+          tag,
+        ),
     );
     if (invalidAngleTags.length > 0) {
       push(
         "invalid_angle_tags",
         "warn",
         `存在非协议尖括号标签（如 ${invalidAngleTags[0]}）`,
-        "Remove non-protocol angle-bracket tags; reserve angle brackets strictly for <Subject N>, <d>...</d>, and <scenetrans>.",
+        "Remove non-protocol angle-bracket tags; reserve angle brackets strictly for <Subject N>, <d>...</d>, <scenetrans>, <cutoff>, and supplied reference tags.",
       );
     }
 
-    // Dialogue length check (>18 Chinese chars per line risks clipped lip-sync)
-    const longDialogues = Array.from(trimmed.matchAll(/<d>(?:\[[^\]]+\]\s*)?([\s\S]*?)<\/d>/gi))
+    // Dialogue length & punctuation check
+    const dialogueMatches = Array.from(trimmed.matchAll(/<d>(?:\[[^\]]+\]\s*)?([\s\S]*?)<\/d>/gi));
+    const longDialogues = dialogueMatches
       .map((match) => countHanChars(match[1] ?? ""))
       .filter((n) => n > 18);
     if (longDialogues.length > 0) {
@@ -507,6 +592,17 @@ export function lintH3DirectorPrompt(
         "warn",
         `有 ${longDialogues.length} 句中文台词超过 18 字（口型易超时）`,
         "Shorten overly long <d>[Chinese] ...</d> lines to <= 18 Chinese characters each (3-4 chars/sec) or split naturally across two shots.",
+      );
+    }
+    const decorativeDialogues = dialogueMatches.filter((match) =>
+      DECORATIVE_DIALOGUE_PUNCT_RE.test(match[1] ?? ""),
+    );
+    if (decorativeDialogues.length > 0) {
+      push(
+        "dialogue_decorative_punct",
+        "warn",
+        `台词内含波浪线/表情/项目符号（官方建议只用基础标点）`,
+        "Standardize punctuation inside <d>...</d> to basic written marks (, . ? ! ， 。 ？ ！) and remove decorative tildes, bullets, or emoji.",
       );
     }
 
@@ -519,6 +615,17 @@ export function lintH3DirectorPrompt(
         "warn",
         `画面描述含 ${negationCount} 处全大写否定词（易反向触发）`,
         "Rewrite uppercase negative prohibitions (NEVER, NO, ZERO, DO NOT) into concrete positive visual descriptions.",
+      );
+    }
+
+    // Empty buzzword check (official SKILL.md & flaqai prompting guide)
+    const buzzwordHits = visualsOnly.match(BUZZWORD_RE) ?? [];
+    if (buzzwordHits.length >= 3) {
+      push(
+        "buzzword_bloat",
+        "warn",
+        `含 ${buzzwordHits.length} 处空泛形容词（如 ${buzzwordHits[0]}），建议改为具体光影/材质词`,
+        "Replace generic buzzwords (masterpiece, 8K, best quality, cinematic quality) with concrete lens optics, lighting in Kelvin, surface textures, and observable motion.",
       );
     }
 
@@ -588,7 +695,11 @@ export function extractContinuityAnchor(promptText: string): string {
   const last = splitH3SubParts(trimmed).at(-1) ?? trimmed;
   const subjects = extractDirectorSection(last, "subject_definitions:", "summary:").slice(0, 600);
   const retention = extractDirectorSection(last, "retention_analysis:", "detailed_description:").slice(0, 400);
-  const shots = Array.from(last.matchAll(SHOT_BLOCK_RE));
+  const timelineSection =
+    extractDirectorSection(last, "detailed_description:", "overall_soundscape:") ||
+    extractDirectorSection(last, "integrated_multimodal_description:", "overall_soundscape:") ||
+    last;
+  const shots = Array.from(timelineSection.matchAll(SHOT_BLOCK_RE));
   const finalShot = shots.at(-1)?.[0]?.trim().slice(0, 450) ?? "";
   return [
     subjects ? `subject_definitions:\n${subjects}` : "",

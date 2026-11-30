@@ -13,8 +13,10 @@ import {
   Eye,
   FileText,
   KeyRound,
+  Library,
   Loader2,
   RotateCcw,
+  ScanEye,
   Scissors,
   Sparkles,
   Square,
@@ -36,8 +38,10 @@ import {
   H3_MAX_VISION_IMAGES,
   H3_PROMPT_DIALOGUE_OPTIONS,
   H3_PROMPT_FIDELITY_OPTIONS,
+  H3_PROMPT_FORMAT_OPTIONS,
   H3_PROMPT_POV_OPTIONS,
   H3_PROMPT_STYLE_OPTIONS,
+  H3_QUICK_REFINE_PRESETS,
   type H3AdultMode,
   type H3PromptAssetMeta,
   type H3PromptAssistStage,
@@ -52,6 +56,12 @@ import {
   lintH3DirectorPrompt,
   parseH3DirectorPrompt,
 } from "@/lib/h3-video/prompt-director";
+import {
+  H3_DIRECTOR_RECIPE_CATEGORIES,
+  H3_DIRECTOR_RECIPES,
+  type H3DirectorRecipe,
+  type H3DirectorRecipeCategory,
+} from "@/lib/h3-video/prompt-recipes";
 import { cn } from "@/lib/utils";
 
 import type { UploadedAssetItem } from "./h3-composer";
@@ -121,7 +131,8 @@ function parseDirectorLocalConfig(raw: string | null): DirectorLocalConfig {
         H3_PROMPT_STYLE_OPTIONS.find(({ id }) => id === parsed.style)?.id ??
         DEFAULT_CONFIG.style,
       format:
-        parsed.format === "cn_storyboard" ? parsed.format : DEFAULT_CONFIG.format,
+        H3_PROMPT_FORMAT_OPTIONS.find(({ id }) => id === parsed.format)?.id ??
+        DEFAULT_CONFIG.format,
       fidelity:
         H3_PROMPT_FIDELITY_OPTIONS.find(({ id }) => id === parsed.fidelity)?.id ??
         DEFAULT_CONFIG.fidelity,
@@ -235,6 +246,8 @@ export function H3PromptDirectorPanel({
     getServerDirectorConfigSnapshot,
   );
   const [panelOpen, setPanelOpen] = useState(false);
+  const [recipeBoxOpen, setRecipeBoxOpen] = useState(false);
+  const [recipeCategory, setRecipeCategory] = useState<"all" | H3DirectorRecipeCategory>("all");
   const [apiBoxOpen, setApiBoxOpen] = useState(false);
   const [bibleBoxOpen, setBibleBoxOpen] = useState(false);
   const [customSystemOpen, setCustomSystemOpen] = useState(false);
@@ -465,7 +478,12 @@ export function H3PromptDirectorPanel({
     }
 
     const effectivePrompt = prompt.trim();
-    if (stage === "compile") {
+    if (stage === "analyze_vision") {
+      if (images.length === 0) {
+        setAssistError("请先上传至少 1 张参考图，再提取角色视觉档案");
+        return;
+      }
+    } else if (stage === "compile") {
       if (!draftScript.trim()) {
         setAssistError("请先生成或填写中文分镜剧本再编译");
         return;
@@ -498,7 +516,11 @@ export function H3PromptDirectorPanel({
     try {
       let visionImages = undefined;
       let visionOverflowNote = "";
-      if (config.visionEnabled && images.length > 0 && stage !== "continue") {
+      if (
+        (stage === "analyze_vision" || config.visionEnabled) &&
+        images.length > 0 &&
+        stage !== "continue"
+      ) {
         const prepared = await prepareVisionAttachments(images, selectedPreset);
         if (reqId !== requestSeqRef.current) return;
         if (prepared.attachments.length > 0) {
@@ -507,6 +529,10 @@ export function H3PromptDirectorPanel({
         if (prepared.skippedOverflow > 0) {
           visionOverflowNote = `（视觉看图附带前 ${H3_MAX_VISION_IMAGES} 张，其余以文字用途映射）`;
         }
+      }
+      if (stage === "analyze_vision" && (!visionImages || visionImages.length === 0)) {
+        setAssistError("当前参考图缺少本地原图数据，请重新选择图片后再提取视觉档案");
+        return;
       }
 
       const payload = {
@@ -700,6 +726,16 @@ export function H3PromptDirectorPanel({
       setLastDebug(data.debug);
     }
 
+    if (stage === "analyze_vision") {
+      updateConfig({ subjectBible: data.prompt.slice(0, H3_MAX_SUBJECT_BIBLE_CHARS) });
+      setPanelOpen(true);
+      setBibleBoxOpen(true);
+      setAssistNotice(
+        `已从参考图提取视觉档案并写入 Subject Bible（${data.model}），后续可关闭看图直接用纯文本模型迭代。${visionOverflowNote}`,
+      );
+      return;
+    }
+
     if (stage === "script") {
       if (draftEditSeqRef.current === draftSeqAtStart) {
         setDraftScript(data.prompt);
@@ -756,12 +792,42 @@ export function H3PromptDirectorPanel({
     if (isCompiledDirector) {
       void runAssist("refine", {
         refineInstruction:
-          "Polish cinematography, lighting Kelvin, micro-expressions, and timecoded soundscape while keeping all existing plot beats, dialogue, and structure intact.",
+          "Polish cinematography into official MiniMax H3 natural-English camera grammar, ground character gaze, confirm immediate mouth closure after spoken lines, and refine overall_soundscape without repeating dialogue while keeping all existing plot beats and structure intact.",
       });
     } else {
       void runAssist("direct");
     }
   }
+
+  function handleApplyRecipe(recipe: H3DirectorRecipe, mode: "idea" | "ready") {
+    const nextText = mode === "ready" && recipe.readyPrompt ? recipe.readyPrompt : recipe.idea;
+    if (prompt.trim() && prompt !== nextText) {
+      pushUndo(prompt);
+    }
+    updateConfig({
+      format: recipe.recommendedFormat,
+      style: recipe.recommendedStyle,
+      pov: recipe.recommendedPov,
+      dialogueMode: recipe.recommendedDialogueMode,
+    });
+    setLastTruncated(null);
+    setAssistError(null);
+    onChangePrompt(nextText);
+    setRecipeBoxOpen(false);
+    setAssistNotice(
+      mode === "ready" && recipe.readyPrompt
+        ? `已直填「${recipe.title}」官方标准范例（可直接生成或继续微调）`
+        : `已载入「${recipe.title}」创意并对齐推荐导演策略，点右上「AI 导演编排」即可生成完整分镜`,
+    );
+  }
+
+  const filteredRecipes = useMemo(
+    () =>
+      recipeCategory === "all"
+        ? H3_DIRECTOR_RECIPES
+        : H3_DIRECTOR_RECIPES.filter((item) => item.category === recipeCategory),
+    [recipeCategory],
+  );
 
   async function handleCopyDebug() {
     if (!lastDebug) return;
@@ -871,34 +937,25 @@ export function H3PromptDirectorPanel({
               <span className="text-[11px] font-semibold text-[var(--ink)]">
                 导演编排策略 · 自动对齐 {selectedPreset.defaultSeconds}s{is30s ? "（双半段）" : ""}
               </span>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <div className="inline-flex rounded-full border border-[var(--line)] bg-white p-0.5 text-[10px] font-semibold">
-                  <button
-                    type="button"
-                    aria-pressed={config.format === "h3_official"}
-                    onClick={() => updateConfig({ format: "h3_official" })}
-                    className={cn(
-                      "rounded-full px-2 py-0.5 transition",
-                      config.format === "h3_official"
-                        ? "bg-[#5a4a3b] text-white"
-                        : "text-[var(--ink-soft)] hover:text-[var(--ink)]",
-                    )}
-                  >
-                    H3 六区块
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={config.format === "cn_storyboard"}
-                    onClick={() => updateConfig({ format: "cn_storyboard" })}
-                    className={cn(
-                      "rounded-full px-2 py-0.5 transition",
-                      config.format === "cn_storyboard"
-                        ? "bg-[#5a4a3b] text-white"
-                        : "text-[var(--ink-soft)] hover:text-[var(--ink)]",
-                    )}
-                  >
-                    中文分镜
-                  </button>
+                  {H3_PROMPT_FORMAT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.hint}
+                      aria-pressed={config.format === opt.id}
+                      onClick={() => updateConfig({ format: opt.id })}
+                      className={cn(
+                        "rounded-full px-2 py-0.5 transition",
+                        config.format === opt.id
+                          ? "bg-[#5a4a3b] text-white"
+                          : "text-[var(--ink-soft)] hover:text-[var(--ink)]",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
                 <button
                   type="button"
@@ -1028,8 +1085,8 @@ export function H3PromptDirectorPanel({
                 </div>
                 <p className="text-[10.5px] leading-relaxed">
                   {config.adultMode === "artistic"
-                    ? "用光影、剪影、眼神与呼吸刻画成年角色自愿的亲密张力。"
-                    : "直接、具象地描写成年角色自愿的亲密互动、触感与同期声。"}
+                    ? "用光影、剪影、眼神与近场呼吸刻画成年角色自愿的亲密张力（高过审，默认无冗余配乐）。"
+                    : "以客观摄影指导式正面物理描写还原成年角色自愿的亲密互动、接触点与近麦声景（默认无配乐 N/A）；若写词模型不支持看图，可先在下方提取视觉档案再切纯文本模型。"}
                 </p>
                 <div className="flex flex-wrap gap-1">
                   {H3_ADULT_QUICK_CHIPS.map((chip) => {
@@ -1116,6 +1173,92 @@ export function H3PromptDirectorPanel({
             ) : null}
           </div>
 
+          {/* 1.5 折叠卡：精选社区 & 官方 H3 导演配方库 */}
+          <div className="rounded-lg border border-[#e6d5bf] bg-white/85 px-2.5 py-1.5">
+            <button
+              type="button"
+              aria-expanded={recipeBoxOpen}
+              onClick={() => setRecipeBoxOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-[11px] font-semibold text-[var(--ink)] hover:text-[var(--accent)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Library className="size-3.5 text-[var(--accent)]" />
+                精选社区 & 官方 H3 配方库
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--ink-soft)]">
+                {H3_DIRECTOR_RECIPES.length} 套模板
+                {recipeBoxOpen ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
+              </span>
+            </button>
+            {recipeBoxOpen ? (
+              <div className="mt-2 grid gap-2 border-t border-[var(--line)]/60 pt-2">
+                <div className="flex flex-wrap gap-1">
+                  {H3_DIRECTOR_RECIPE_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      aria-pressed={recipeCategory === cat.id}
+                      onClick={() => setRecipeCategory(cat.id)}
+                      className={cn(
+                        "rounded-full border px-2 py-0.5 text-[10px] font-medium transition",
+                        recipeCategory === cat.id
+                          ? "border-[var(--accent)] bg-[#fff3e8] text-[var(--accent)]"
+                          : "border-[var(--line)]/70 bg-white text-[var(--ink-soft)] hover:border-[var(--accent)]/60",
+                      )}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid max-h-56 gap-1.5 overflow-y-auto pr-0.5">
+                  {filteredRecipes.map((recipe) => (
+                    <div
+                      key={recipe.id}
+                      className="grid gap-1 rounded-lg border border-[var(--line)]/75 bg-[#fffcf8] p-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="text-[11px] font-semibold text-[var(--ink)]">
+                          {recipe.title}
+                        </span>
+                        <span className="rounded-full bg-[#f4e7d8] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#7a4b24]">
+                          {recipe.badge}
+                        </span>
+                      </div>
+                      <p className="line-clamp-2 text-[10px] leading-relaxed text-[var(--ink-soft)]">
+                        {recipe.idea}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                        <span className="text-[9.5px] text-[var(--ink-soft)]/80">
+                          {recipe.needsRefs ? `${recipe.sourceNote} · ${recipe.needsRefs}` : recipe.sourceNote}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {recipe.readyPrompt ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleApplyRecipe(recipe, "ready")}
+                              className="rounded-md border border-[#d9b692] bg-[#fff0e0] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)] transition hover:bg-[#ffe4c7] disabled:opacity-45"
+                            >
+                              直填官方范例
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleApplyRecipe(recipe, "idea")}
+                            className="rounded-md bg-[#5a4a3b] px-2 py-0.5 text-[10px] font-semibold text-white transition hover:bg-[var(--accent)] disabled:opacity-45"
+                          >
+                            套用创意
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
           {/* 2. 折叠卡：角色视觉档案（Subject Bible）与固定导演指令 */}
           <div className="rounded-lg border border-[#e6d5bf] bg-white/85 px-2.5 py-1.5">
             <button
@@ -1136,10 +1279,28 @@ export function H3PromptDirectorPanel({
             {bibleBoxOpen ? (
               <div className="mt-2 grid gap-2 border-t border-[var(--line)]/60 pt-2">
                 <label className="grid gap-1">
-                  <span className="flex items-center justify-between text-[10px] font-medium text-[var(--ink-soft)]">
+                  <span className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-medium text-[var(--ink-soft)]">
                     <span>角色视觉档案（跨视频锁脸、锁身材、锁服装与声线）</span>
-                    <span className="font-mono">
-                      {config.subjectBible.length}/{H3_MAX_SUBJECT_BIBLE_CHARS}
+                    <span className="inline-flex items-center gap-2">
+                      {images.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void runAssist("analyze_vision")}
+                          title="一次性用视觉模型读取当前参考图并写入档案，之后可关掉看图换纯文本模型改词"
+                          className="inline-flex items-center gap-1 rounded-full border border-[#dec4a8] bg-[#fff4e6] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)] transition hover:bg-[#ffe8cf] disabled:opacity-45"
+                        >
+                          {assistLoading === "analyze_vision" ? (
+                            <Loader2 className="size-2.5 animate-spin" />
+                          ) : (
+                            <ScanEye className="size-2.5" />
+                          )}
+                          从参考图提取档案
+                        </button>
+                      ) : null}
+                      <span className="font-mono">
+                        {config.subjectBible.length}/{H3_MAX_SUBJECT_BIBLE_CHARS}
+                      </span>
                     </span>
                   </span>
                   <textarea
@@ -1485,9 +1646,22 @@ export function H3PromptDirectorPanel({
             ) : null}
           </div>
         ) : (
-          <span className="text-[10px] text-[var(--ink-soft)]/80">
-            建议：先写简短创意，点右上「AI 导演编排」自动生成完整分镜
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--ink-soft)]/80">
+            <span>建议：先写简短创意，点右上「AI 导演编排」自动生成完整分镜</span>
+            {promptAssistAvailable ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setPanelOpen(true);
+                  setRecipeBoxOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-[#e3c8ab] bg-[#fff6eb] px-2 py-0.5 font-semibold text-[var(--accent)] transition hover:bg-[#ffebd6]"
+              >
+                <Library className="size-2.5" />
+                套用精选配方
+              </button>
+            ) : null}
+          </div>
         )}
         <span className="font-mono text-[10px] text-[var(--ink-soft)]/75">
           {prompt.length.toLocaleString()} / {H3_MAX_PROMPT_CHARS.toLocaleString()}
@@ -1560,13 +1734,24 @@ export function H3PromptDirectorPanel({
               onClick={() =>
                 void runAssist("refine", {
                   refineInstruction:
-                    "Polish ONLY the spoken Chinese dialogue inside <d>[Chinese] ...</d> so it sounds natural, concise (<= 18 Chinese chars per line), and fits shot durations without changing speakers or meaning.",
+                    "Polish ONLY the spoken dialogue inside <d>...</d> so it sounds natural, concise (<= 18 Chinese chars per line), uses basic punctuation only, and closes the speaker's lips right afterward without changing speakers or meaning.",
                 })
               }
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-white px-2 py-1 text-[10.5px] font-medium text-[var(--ink-soft)] transition hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
             >
               润色台词
             </button>
+            {H3_QUICK_REFINE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={isBusy}
+                onClick={() => void runAssist("refine", { refineInstruction: preset.instruction })}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-white px-2 py-1 text-[10.5px] font-medium text-[var(--ink-soft)] transition hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
+              >
+                {preset.label}
+              </button>
+            ))}
           </div>
           <div className="flex items-center gap-1.5">
             <input

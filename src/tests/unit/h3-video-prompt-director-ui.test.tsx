@@ -175,4 +175,24 @@ describe("H3PromptDirectorPanel UI workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: /撤销/ }));
     expect(textarea).toHaveValue("雨夜霓虹巷口，主角回头拔刀");
   });
+
+  it("loads curated official H3 recipe into textarea, switches format to h3_base, and renders quick refine chips", () => {
+    render(<Harness initialPrompt="" preset={PRESET_15S} />);
+
+    // Open curated recipe library directly from empty-state shortcut
+    fireEvent.click(screen.getByRole("button", { name: /套用精选配方/ }));
+    expect(screen.getByText(/星舰舰桥 · 跃迁冲击/)).toBeInTheDocument();
+
+    // Load the official 3-section ready example
+    const readyButtons = screen.getAllByRole("button", { name: /直填官方范例/ });
+    fireEvent.click(readyButtons[0]);
+
+    const textarea = screen.getByPlaceholderText(/直接写一句画面想法/);
+    expect((textarea as HTMLTextAreaElement).value).toContain("integrated_multimodal_description:");
+    // Official example passes live lint with 3 shots and exposes new quick refine chips
+    expect(screen.getByText(/3 镜 ✓/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "防呆滞/闭嘴" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "强运镜" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "升声景" })).toBeInTheDocument();
+  });
 });

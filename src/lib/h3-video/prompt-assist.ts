@@ -12,6 +12,7 @@ import type { ResolvedPromptAssistConfig } from "./config";
 import {
   getImageAssetRoleLabel,
   H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
+  H3_MAX_SUBJECT_BIBLE_CHARS,
   H3_MAX_VISION_IMAGES,
   type H3AdultMode,
   type H3PromptAssetMeta,
@@ -158,13 +159,17 @@ const ENGLISH_STYLE_RULES: Record<H3PromptStyleId, string> = {
   cinematic:
     "35mm live-action cinema optics with motivated focal lengths and shallow depth of field, directional lighting specified in Kelvin, subtle organic film grain, authentic skin texture, weighted cloth, and measured visual breathing room.",
   short_drama:
-    "Tight narrative short-drama pacing: open with an immediate emotional or dramatic hook inside the first 3 seconds, crisp eyelines, close-up micro-expressions, and decisive emotional escalation.",
+    "Tight narrative short-drama pacing: open with an immediate emotional or dramatic hook inside the first 3 seconds, crisp 180-degree eyelines, close-up micro-expressions, and decisive emotional reversal.",
   anime:
     "High-craft stylized animation / guofeng anime cinematography: expressive clean linework, luminous rim lighting, deliberate key-pose clarity, hair and garment inertia, and cohesive painterly color palettes.",
+  "3d_stylized":
+    "Pixar-inspired stylized 3D feature animation (C4D + Octane look): warm subsurface-scattering skin, sculpted hair/fur clumps with fine rim flyaways, clear silhouettes, elastic squash-and-stretch anticipation/overshoot/follow-through, and vivid brow, pupil, and cheek micro-acting.",
   action:
-    "Kinetic live-action martial/action staging: clear spatial geography, stance -> wind-up -> attack arc -> genuine contact/parry -> center-of-gravity impact shift -> settled recovery. Keep limb and weapon counts continuous.",
+    "Kinetic live-action martial/action staging: constant grounded weight and momentum with zero idle poses, clear spatial geography, stance -> wind-up -> attack arc -> genuine contact/parry -> center-of-gravity impact shift -> settled recovery. Keep limb and weapon counts continuous.",
+  vfx_surreal:
+    "Tactile practical-VFX and surreal physics realism: grounded everyday materials transitioning cleanly into impossible fluid, mirror-glass, gravity, or time phenomena, suspended droplets and debris in controlled slow motion, weighty camera tracking, and synchronized sub-bass impact acoustics.",
   commercial:
-    "High-end commercial film craft: crisp specular surface highlights, controlled macro/slow-motion product or material beats, rhythmic edit points, and uncluttered visual focal points.",
+    "High-end minimalist product-film craft: preserve exact product body color and geometry without recoloring, sweep crisp directional specular highlights across real surface materials, use controlled 20-degree macro orbits and clean negative-space hero holds, and pair with concise single-line typography only when requested.",
   documentary:
     "Grounded observational realism: natural available light, restrained handheld micro-movement or tracking shots, unforced performances, authentic room tone, and minimal or N/A score.",
   sensual:
@@ -175,8 +180,10 @@ const CN_STYLE_HINTS: Record<H3PromptStyleId, string> = {
   cinematic: "电影大片质感：35mm 光学景深层次、明确光源色温（K）、克制调度与高质感视听留白。",
   short_drama: "短剧爽剧节奏：前 3 秒立刻抛冲突或情绪钩子，台词干脆有反转，近景微表情与情绪递进强。",
   anime: "精致二次元/国风动画：明确赛璐璐或厚涂光影、轮廓逆光、发丝衣摆惯性与鲜明氛围配乐。",
-  action: "高动态动作打戏：严格写清站位→起手→攻击路径→真实接触/格挡→受击重心偏移→恢复稳态，保持肢体与兵器连贯。",
-  commercial: "高端商业广告：强调材质高光、慢动作微距细节、精准剪辑切点与清晰视觉记忆点。",
+  "3d_stylized": "皮克斯级 3D 动画短片：C4D+Octane 暖调次表面散射肌肤、雕塑感发束绒毛、挤压拉伸预期动作与生动眉眼微表演。",
+  action: "高动态动作打戏：全程重心流动无僵硬停顿，写清站位→起手→攻击路径→真实接触/格挡→受击卸力→恢复稳态，保持肢体与兵器连贯。",
+  vfx_surreal: "奇幻特效/超现实物理：写实日常材质自然切入液态/倒流/反重力等超现实物理奇观，悬空水珠与碎片细节清晰，配重低音冲击声场。",
+  commercial: "极简商业广告：严守产品本色与几何结构不改色，强调材质倒角高光、克制微距环绕、干净留白构图与清晰视听节拍。",
   documentary: "纪实写实风格：自然可用光、克制手持微晃或跟拍、真实环境底噪与松弛自然表演，减少刻意配乐。",
   sensual: "性感氛围：暖冷明暗对照光勾勒轮廓，慢推镜与浅景深捕捉织物垂坠与肌肤质感，细写停留视线与呼吸微变化，配近麦分层环境与轻柔 ASMR 声效。",
 };
@@ -202,46 +209,47 @@ const POV_RULES: Record<H3PromptPov, { en: string; cn: string }> = {
     cn: "镜头视角：按剧情需要自动选择最合适的机位视角。",
   },
   pov: {
-    en: "First-person POV: shoot strictly through the viewer's eyes. Keep the POV speaker's face off-camera; if the POV speaker speaks, place their voice in overall_soundscape without visible lip-sync.",
-    cn: "第一人称 POV：全程以主观第一视角拍摄，视角主体不出镜；若第一视角角色发声，置于环境声场中且无口型镜头。",
+    en: "First-person POV: shoot strictly through the viewer's eyes with grounded handheld feel and keep the POV speaker off-camera. If the POV speaker talks, write the line inside the main shot timeline using 'says in an off-screen voiceover: <d>[Language] ...</d>' and state that any on-screen character's lips remain completely closed — keep dialogue out of overall_soundscape.",
+    cn: "第一人称 POV：全程以主观第一视角拍摄，视角主体不出镜；若第一视角角色发声，写在主分镜的画外音句式中并标明画面人物嘴唇保持闭合，不要写进环境声场。",
   },
   third: {
-    en: "Third-person staging: shoot from an external camera showing clear spatial relationships, eye lines, and full physical interaction between on-screen subjects.",
-    cn: "第三人称同框：以客观摄影机拍摄，清晰交代人物空间站位、视线关系与肢体互动。",
+    en: "Third-person staging: shoot from an external camera showing clear 180-degree spatial relationships, grounded eye lines, and full physical interaction between on-screen subjects.",
+    cn: "第三人称同框：以客观摄影机拍摄，清晰交代人物 180 度空间站位、视线落点与肢体互动。",
   },
 };
 
 const DIALOGUE_RULES: Record<H3PromptDialogueMode, { en: string; cn: string }> = {
   keep: {
-    en: "Dialogue policy (Keep): preserve the user's supplied dialogue verbatim in <d>[Chinese] ...</d>, trimming only lightly if needed for shot timing. Do not invent extra spoken lines unless requested.",
-    cn: "对白策略（保留原话）：完整保留用户提供的台词原话，仅在超长时做极轻度顺口压缩；若用户未写台词，保持无对白或极简呼吸声。",
+    en: "Dialogue policy (Keep): preserve the user's supplied dialogue verbatim in its original language inside <d>[Language] ...</d> (default [Chinese] for Chinese lines), standardizing only decorative punctuation. Close the speaker's lips immediately after each line and keep silent listeners' lips closed. Do not invent extra spoken lines unless requested.",
+    cn: "对白策略（保留原话）：完整保留用户提供的台词原话，仅在超长时做极轻度顺口压缩；每句说完立即注明嘴唇闭合，倾听者不张嘴；若用户未写台词，保持无对白或极简呼吸声。",
   },
   auto: {
-    en: "Dialogue policy (Auto): keep any supplied dialogue and write natural, concise spoken Chinese lines (<d>[Chinese] ...</d>, <= 18 Chinese chars each) that fit the drama and shot timing.",
-    cn: "对白策略（补全对白）：保留用户原话，并在需要推动剧情的镜头补充自然简短的中文台词（每句不超过 18 个汉字，与镜头时长匹配）。",
+    en: "Dialogue policy (Auto): keep any supplied dialogue and write natural, concise spoken lines (<d>[Chinese] ...</d> by default, <= 18 Chinese chars each) that fit the shot timing, closing the speaker's mouth cleanly right after each line.",
+    cn: "对白策略（补全对白）：保留用户原话，并在需要推动剧情的镜头补充自然简短的中文台词（每句不超过 18 个汉字，与镜头时长匹配，说完立即闭嘴）。",
   },
   silent: {
-    en: "Dialogue policy (Silent): strictly NO spoken dialogue. Set Speaker mapping: N/A, keep all characters' lips closed, and convey emotion purely through gaze, blocking, breathing, foley, and ambient sound.",
+    en: "Dialogue policy (Silent): strictly silent with zero spoken dialogue, zero <d> tags, and zero speaker IDs (S1). Keep all characters' lips closed throughout and convey emotion purely through grounded gaze, blocking, breathing, foley, and ambient sound.",
     cn: "对白策略（纯氛围无对白）：全程无任何人物对白，所有人物保持嘴唇闭合，仅靠视线、动作、呼吸、拟音与环境声场推进情绪。",
   },
 };
 
-const H3_PHYSICAL_CONTINUITY_INSTRUCTIONS = `- Limb and hand continuity: Define clear limb boundaries, continuous hand-contact trajectories, natural fabric tension and folds, and stable body proportions in close contact. Avoid fused torsos and extra fingers.
-- Face and identity lock: When reference assets are provided, bind each character to their supplied tag and lock their screen side (left/right), distinct hair and wardrobe anchors, and shot ownership across cuts. Keep faces and identities distinct.
-- Layered soundscape: Keep close-mic breath and soft whispers (<d>[Chinese] ...</d> when called for by the format), delicate fabric rustle, room tone, and understated music on separate audible layers.`;
+const H3_PHYSICAL_CONTINUITY_INSTRUCTIONS = `- Positive physical and anatomical precision: Use clean 3/4 or lateral camera angles with slow small-amplitude push-ins or static framing. Describe each body's separated silhouette, natural five-fingered hand placement, concrete contact surface, realistic skin texture, subtle muscular tension, weighted fabric folds, and stable adult proportions in positive camera-observable prose.
+- Single-cycle intimate pacing: Structure each shot around one continuous physical cycle (initial posture -> gradual motion and rhythmic breathing shift -> tactile contact and micro-expression -> settled hold) so faces, hands, and garments remain temporally coherent.
+- Face and identity lock: When reference assets are provided, bind each character to their supplied tag and lock screen side (left/right), distinct hair and wardrobe anchors, grounded gaze targets, and shot ownership across cuts.
+- Audio and score discipline: Keep non-verbal human audio (rhythmic breathing, soft sighs, delicate cloth and skin-contact foley, quiet indoor room tone) strictly in overall_soundscape; place truly spoken whispers inside <d>[Chinese] ...</d> in the main shot timeline followed immediately by natural mouth closure; default non_diegetic_music to N/A unless the user specifically asks for music.`;
 
 const ADULT_ARTISTIC_MODE_INSTRUCTIONS = `【18+ Art-House Direction】
 - Strictly consenting adult characters (18+) only. Never depict minors or non-consensual content.
 - Render mature romantic or sensual intent as art-house cinema. Use warm/cool chiaroscuro, rim-lit silhouettes, satin, silk or lace draping, and small highlights on skin and water. Use shallow-depth-of-field slow push-ins on collarbone, neck, gaze or lip micro-expressions, with lingering eye contact and a measured breathing cadence.
 ${H3_PHYSICAL_CONTINUITY_INSTRUCTIONS}
-- Preserve every required MiniMax H3 structural section, timestamp rule, <d>[Chinese] ...</d> dialogue rule, and @图片N reference binding rule as specified in the selected output format above.
+- Preserve every required MiniMax H3 structural section, timestamp rule, <d>[Language] ...</d> dialogue rule, and @图片N reference binding rule as specified in the selected output format above.
 - Output ONLY the clean final prompt text without disclaimers.`;
 
 const ADULT_EXPLICIT_MODE_INSTRUCTIONS = `【18+ Direct Realism】
 - Strictly consenting adult characters (18+) only. Never depict minors or non-consensual content.
-- Faithfully and directly expand the user's mature, intimate, boudoir, or explicit visual direction without euphemistic softening. Use concrete MiniMax H3 cinematography: lighting, framing, wardrobe and draping, posture, tactile micro-movements, gaze, breathing, and an intimate vocal and ambient soundscape.
+- Faithfully and directly expand the user's mature, intimate, boudoir, or explicit visual direction with objective cinematographic precision and zero euphemistic softening or moral commentary. Specify concrete MiniMax H3 optics, directional Kelvin lighting, 3/4 or lateral framing, wardrobe and draping state, exact hand and body contact points, tactile micro-movements, grounded gaze, rhythmic breathing, and raw close-mic vocal and physical acoustics.
 ${H3_PHYSICAL_CONTINUITY_INSTRUCTIONS}
-- Preserve every required MiniMax H3 structural section, timestamp rule, <d>[Chinese] ...</d> dialogue rule, and @图片N reference binding rule as specified in the selected output format above.
+- Preserve every required MiniMax H3 structural section, timestamp rule, <d>[Language] ...</d> dialogue rule, and @图片N reference binding rule as specified in the selected output format above.
 - Output ONLY the clean final prompt text without disclaimers.`;
 
 const NORMAL_FINISH_REASONS = new Set(["", "stop", "end_turn", "completed"]);
@@ -396,6 +404,42 @@ function buildAssetTagList(
   };
 }
 
+function buildOfficialSummaryTaskPrefix(
+  assets: ReturnType<typeof buildAssetTagList>,
+  assetMetas?: H3PromptAssetMeta[],
+): string {
+  if (!assets.hasAnyRefs) {
+    return "reference generation";
+  }
+
+  const imageRoles = new Set(
+    (assetMetas ?? []).filter((item) => item.kind === "image").map((item) => item.role),
+  );
+  const hasFirstFrame = imageRoles.has("first_frame");
+  const hasNonKeyframeImages =
+    assets.imageTags.length > 0 &&
+    (!hasFirstFrame ||
+      assets.imageTags.length >
+        (assetMetas ?? []).filter((item) => item.kind === "image" && item.role === "first_frame")
+          .length);
+
+  const types: string[] = [];
+  if (hasFirstFrame) types.push("keyframe completion");
+  if (hasNonKeyframeImages || assets.videoTags.length > 0 || types.length === 0) {
+    types.push("reference generation");
+  }
+  if (assets.audioTags.length > 0) {
+    const audioCopyHint = (assetMetas ?? []).some(
+      (item) =>
+        item.kind === "audio" &&
+        /(?:copy|reuse|原声|直用|复用|bgm|配乐)/i.test(`${item.role} ${item.note ?? ""}`),
+    );
+    types.push(audioCopyHint ? "audio reuse" : "audio reference");
+  }
+
+  return types.join(" + ");
+}
+
 function buildFormatInstructions(
   input: H3PromptAssistInput,
   assets: ReturnType<typeof buildAssetTagList>,
@@ -414,13 +458,13 @@ function buildFormatInstructions(
   if (input.stage === "script") {
     return [
       "【当前阶段：第一阶段 · 中文分镜剧本确认】",
-      "请先用简体中文输出一份结构清晰、易审阅的分镜剧本，供用户核对剧情、镜头节奏与中文台词（本阶段不要输出英文 H3 区块头如 subject_definitions 或 detailed_description）。",
+      "请先用简体中文输出一份结构清晰、易审阅的分镜剧本，供用户核对剧情、镜头节奏与中文台词（本阶段不要输出英文 H3 区块头如 subject_definitions、integrated_multimodal_description 或 detailed_description）。",
       "结构包含：",
-      "1. 视觉风格、人物外观锚点与参考素材职责绑定（若已上传素材，逐一标清每个标签负责的外观/服装/场景/声线职责）。",
+      "1. 视觉风格、人物外观锚点与参考素材职责绑定（若已上传素材，逐一标清每个标签负责的外观/服装/场景/首帧/声线职责，并明确冲突优先级：身份与主体几何 > 服装道具 > 场景光线 > 风格与运镜）。",
       is30s
-        ? "2. 30 秒双半段分镜：明确拆为「前半段 0-15s（3-4 镜）」与「后半段 15-30s（3-4 镜）」，注明两段衔接画面，每镜写清景别运镜、人物动作/微表情、光影色温、拟音与完整中文台词（标说话人/音色/情绪，单句 ≤ 18 字）。"
-        : `2. 按 ${input.seconds} 秒拆分的时间轴分镜（3-4 镜，如 [0-4s]、[4-9s]...），每镜写清景别运镜、人物动作/微表情、光影色温、拟音与完整中文台词（标说话人/音色/情绪，单句 ≤ 18 字）。`,
-      "3. 整体环境声场与背景配乐方案。",
+        ? "2. 30 秒双半段分镜：明确拆为「前半段 0-15s（3-4 镜）」与「后半段 15-30s（3-4 镜）」，注明两段衔接画面，每镜写清起止状态变化、景别与单一运镜、视线落点、动作/微表情、光影色温、拟音与完整中文台词（标说话人/音色/情绪，单句 ≤ 18 字，注明说完闭嘴）。"
+        : `2. 按 ${input.seconds} 秒拆分的时间轴分镜（3-4 镜，如 [0-4s]、[4-9s]...），每镜写清起止状态变化、景别与单一运镜、视线落点、动作/微表情、光影色温、拟音与完整中文台词（标说话人/音色/情绪，单句 ≤ 18 字，注明说完闭嘴）。`,
+      "3. 整体环境声场（不含重复台词）与背景配乐方案（只写乐器、速度、节奏与动态，不写空泛情绪词；写实/亲密场景可写 无）。",
       `4. 执行约束：${FIDELITY_RULES[fidelity].cn} ${POV_RULES[pov].cn} ${DIALOGUE_RULES[dialogueMode].cn}`,
       `输出纯文本，总字数 ${is30s ? "500-950" : "300-650"} 字，精炼好读，便于微调后直接编译为 H3 导演协议。`,
     ].join("\n");
@@ -433,68 +477,144 @@ function buildFormatInstructions(
       assets.hasAnyRefs
         ? `- 开头先用 1-2 句明确绑定所有已上传素材标签（${[...assets.imageTags, ...assets.videoTags, ...assets.audioTags].join("、")}）各自负责的外观、服装、场景、首帧或音色职责，严禁虚构未上传标签。`
         : "- 无参考素材，不要编造任何 @图片 / @视频 / @音频 标签。",
-      `- 按 ${input.seconds} 秒精确切分时间轴镜头（如 [0-4s]、[4-8s]...${is30s ? "，30 秒可分 6-8 镜" : "，15 秒分 3-4 镜"}），每镜包含单一明确运镜、人物动作与微表情、光影色温、同步拟音与中文对白（单句 ≤ 18 字，旁白注明画面人物嘴唇保持闭合）。`,
+      `- 按 ${input.seconds} 秒精确切分时间轴镜头（如 [0-4s]、[4-8s]...${is30s ? "，30 秒可分 6-8 镜" : "，15 秒分 3-4 镜"}），每镜包含起止状态变化、单一明确运镜、视线落点、人物动作与微表情、光影色温、同步拟音与中文对白（单句 ≤ 18 字，说完嘴唇自然闭合；旁白注明画面人物嘴唇保持闭合）。`,
       `- 导演策略：${CN_STYLE_HINTS[input.style]} ${FIDELITY_RULES[fidelity].cn} ${POV_RULES[pov].cn} ${DIALOGUE_RULES[dialogueMode].cn}`,
       "- 末尾另起两行收尾：",
-      "环境声场：...",
-      "背景配乐：...",
+      "环境声场：...（只写环境底噪、拟音与非语言人声，不重复台词）",
+      "背景配乐：...（只写乐器、速度、节奏与强弱变化，无配乐写 无）",
       `- 字数控制在 ${is30s ? "550-1100" : "280-620"} 字。`,
     ].join("\n");
   }
 
   const availableTags = [...assets.imageTags, ...assets.videoTags, ...assets.audioTags].join(", ");
+  const firstFrameMeta = (input.assets ?? []).find(
+    (item) => item.kind === "image" && item.role === "first_frame",
+  );
+  const firstFrameTag = firstFrameMeta
+    ? formatPromptAssetTag({ family: input.presetFamily }, "image", firstFrameMeta.index)
+    : null;
+
+  if (input.format === "h3_base") {
+    const baseAlignmentLine =
+      firstFrameTag || assets.imageTags.length === 1
+        ? `For the target video, at 0.00 seconds into the target video, ${firstFrameTag ?? assets.imageTags[0]} (from [Shot 1]) is fully referenced.`
+        : null;
+
+    const baseLines = [
+      `【Target Output Format: Official MiniMax H3 Base 3-Section Protocol (${is30s ? "30s Dual Sub-Parts" : "15s Single Unit"}, ${aspectLabel})】`,
+      "Follow MiniMax-H3's official base-en.txt structure: write all three fields in concise, camera-observable English; preserve spoken dialogue/lyrics verbatim in their original language inside <d>[Language] ...</d> and visible on-screen text verbatim in double quotes.",
+      is30s
+        ? `30s DUAL SUB-PART STRUCTURE: Output SUB-PART 1 (0-15s), then one standalone separator line containing EXACTLY nine hyphens (${H3_SUBPART_SEPARATOR}), then SUB-PART 2 (15-30s). BOTH sub-parts MUST contain all 3 exact headers in order and reset cut timestamps strictly below 00:15.000. SUB-PART 2's [Shot 1] MUST seamlessly match SUB-PART 1's closing 15s frame. Target 2,600-5,600 characters total (hard cap 9,000).`
+        : "15s SINGLE-UNIT STRUCTURE: Output one complete 3-section block covering 0-15s with 2-4 coherent shots. Target 1,100-2,800 characters total (hard cap 4,800). Omit any --------- separator.",
+      assets.hasAnyRefs
+        ? `ASSET TAG BINDING: Use only the supplied tags (${availableTags}). ${baseAlignmentLine ? `Place this exact alignment sentence as the very first line followed by one blank line before integrated_multimodal_description:\n${baseAlignmentLine}` : "Reference each supplied tag naturally inside integrated_multimodal_description at the moment it applies."}`
+        : "NO REFERENCE ASSETS SUPPLIED: Start directly with integrated_multimodal_description: and omit all @图片, <Picture>, @视频, and @音频 tags.",
+      "",
+      "Use these EXACT three field headers in exact order for every 15s unit:",
+      "integrated_multimodal_description: [Shot 1] <Overall visual style and opening composition, lighting in Kelvin, subjects, grounded gaze, single-intent natural-English camera move (motion type + optional amplitude/speed), visible start state -> primary action -> end state, and visible dialogue with (S1) says: <d>[Chinese] ...</d> followed by mouth closure.> [Shot 2] At 00:05.000, the shot cuts to <strictly increasing cut timestamp below 00:15.000...>",
+      "",
+      "overall_soundscape: <1-4 continuous English sentences in one paragraph summarizing ambient sound, physical foley, and non-verbal human sounds across the clip without repeating spoken dialogue. Use N/A only for total silence.>",
+      "",
+      "non_diegetic_music: <1-3 concrete English sentences describing instrumentation, tempo, rhythm, and dynamic shifts without abstract mood adjectives, or N/A if score-free.>",
+      "",
+      "Direction & Hard Constraints:",
+      `- Visual Style: ${ENGLISH_STYLE_RULES[input.style]}`,
+      `- ${FIDELITY_RULES[fidelity].en}`,
+      `- ${POV_RULES[pov].en}`,
+      `- ${DIALOGUE_RULES[dialogueMode].en}`,
+      "- Official Shot Timing: [Shot 1] has NO timestamp; later shots use [Shot N] At MM:SS.mmm, followed by 'the camera cuts to' / 'the shot cuts to' / 'the shot transitions to' / 'the shot changes to' / 'the shot switches to' strictly below 00:15.000.",
+      "- Reserve angle brackets strictly for <d>[Language] ...</d>, <scenetrans>, <cutoff>, and supplied reference tags. Write visual prose in positive camera-observable phrasing.",
+    ];
+
+    if (input.stage === "refine") {
+      baseLines.push(
+        "",
+        "【LOCAL REFINE MODE】",
+        "Apply ONLY the user's requested revision in place to the supplied prompt draft. Output the COMPLETE revised prompt preserving all required headers, SUB-PART separators, unaffected shots, timecodes, and visual anchors. Do not summarize or omit untouched sections.",
+      );
+    } else if (input.stage === "continue") {
+      baseLines.push(
+        "",
+        "【TRUNCATION RECOVERY MODE】",
+        "Seamlessly continue the truncated draft from its exact cutoff point and output the COMPLETE finished prompt from beginning to end (including the preserved earlier sections) with valid structure, timecodes, soundscape, and music.",
+      );
+    }
+
+    return baseLines.join("\n");
+  }
+
+  const taskPrefix = buildOfficialSummaryTaskPrefix(assets, input.assets);
+  const nonKeyframeImageTag =
+    assets.imageTags.find((tag) => tag !== firstFrameTag) ?? assets.imageTags[0] ?? availableTags;
+
   const assetRule = assets.hasAnyRefs
-    ? `CRITICAL ASSET TAG BINDING: Strictly bind EVERY supplied tag (${availableTags}) to its declared role inside subject_definitions (e.g. <Subject 1> (${assets.imageTags[0] || availableTags}): ...). Never invent tags beyond the supplied list. If multiple images show the same character, unify them into one <Subject N>.`
-    : "NO REFERENCE ASSETS SUPPLIED: Define every <Subject N> purely with concrete visual appearance anchors (age, face, hair, body proportions, wardrobe, props) and NEVER output any @图片, <Picture>, @视频, or @音频 tags.";
+    ? [
+        `CRITICAL ASSET TAG BINDING (Official ref-en.txt): Strictly bind EVERY supplied tag (${availableTags}) inside subject_definitions using natural English sentences — use only tags from the supplied list.`,
+        "- For character, outfit, scene, prop, or style references: define reusable <Subject N> entries citing their source tag(s) naturally (e.g. `<Subject 1> is the young woman in @图片1, with ...`), and unify multiple images of the same entity into one <Subject N> without adding redundant standalone image lines.",
+        firstFrameTag
+          ? `- For the designated first-frame anchor (${firstFrameTag}): give it a standalone line in subject_definitions (\`${firstFrameTag} is the first frame of [Shot 1], showing ...\`), note \`the shot begins from ${firstFrameTag}\` in [Shot 1], and include \`keyframe completion\` in summary.`
+          : "- Only create a standalone image line in subject_definitions if an image acts as a concrete keyframe/first-frame anchor.",
+        assets.audioTags.length > 0
+          ? `- For audio references (${assets.audioTags.join(", ")}): define each audio asset's role in subject_definitions (reusing global speaker ID like \`${assets.audioTags[0]} is the voice-timbre reference for <Subject 1> (S1)\` when mapped to a speaker), omit (Sx) from retention_analysis, and cite the audio tag only in the matching audible section.`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "NO REFERENCE ASSETS SUPPLIED: Define every <Subject N> purely with concrete camera-observable visual anchors (age, face, hair, adult proportions, wardrobe, props, spatial landmarks) and omit all @图片, <Picture>, @视频, and @音频 tags.";
 
   const modeLines = [
     `【Target Output Format: Official MiniMax H3 6-Section Director Protocol (${is30s ? "30s Dual Sub-Parts" : "15s Single Unit"}, ${aspectLabel})】`,
-    "Write all six sections in concise, vivid, camera-observable English; preserve spoken dialogue/lyrics verbatim in their original language inside <d>[Chinese] ...</d>, and keep visible on-screen text verbatim in double quotes.",
+    "Follow MiniMax-H3's official ref-en.txt H3-Context-IR six-section structure: write all six sections in concise, vivid, camera-observable English; preserve spoken dialogue/lyrics verbatim in their original language inside <d>[Language] ...</d>, and keep visible on-screen text verbatim in double quotes.",
     is30s
-      ? `30s DUAL SUB-PART STRUCTURE: Output SUB-PART 1 (0-15s), then one standalone separator line containing EXACTLY nine hyphens (${H3_SUBPART_SEPARATOR}), then SUB-PART 2 (15-30s). BOTH sub-parts MUST contain all 6 exact headers in order, and BOTH sub-parts reset shot timecodes to 00:00.000-00:15.000. SUB-PART 2's [Shot 1] At 00:00.000 MUST match SUB-PART 1's closing 15s frame (camera direction, lighting, pose, wardrobe, and prop positions). Target 5,000-9,200 characters total (hard cap 12,000).`
-      : "15s SINGLE-UNIT STRUCTURE: Output one complete 6-section block covering 00:00.000-00:15.000 with 3-4 coherent shots (3.2-5.0s each). Target 2,400-4,500 characters total (hard cap 6,000). Do NOT output a --------- separator.",
+      ? `30s DUAL SUB-PART STRUCTURE: Output SUB-PART 1 (0-15s), then one standalone separator line containing EXACTLY nine hyphens (${H3_SUBPART_SEPARATOR}), then SUB-PART 2 (15-30s). BOTH sub-parts MUST contain all 6 exact headers in order, keep [Shot 1] untimestamped, and reset later cut timestamps strictly within 00:00.000-00:15.000. SUB-PART 2's [Shot 1] MUST match SUB-PART 1's closing 15s frame (camera direction, lighting Kelvin, pose, wardrobe, and prop positions). Target 4,200-8,800 characters total (hard cap 12,000).`
+      : "15s SINGLE-UNIT STRUCTURE: Output one complete 6-section block covering 0-15s with 3-4 coherent shots (detailed_description around 350-500 English words; total 2,000-4,200 characters, hard cap 6,500). Omit any --------- separator.",
     assetRule,
     "",
     "Use these EXACT six section headers in exact order for every 15s unit:",
     "subject_definitions:",
-    "<Subject 1>" +
-      (assets.hasAnyRefs ? ` (${assets.imageTags[0] || availableTags})` : "") +
-      ": <camera-observable age, face, hair, 7.5-head adult proportions, wardrobe, props, and spatial anchor>",
+    assets.hasAnyRefs
+      ? `<Subject 1> is the <character/object/environment> in ${nonKeyframeImageTag}, with <camera-observable age, face, hair, adult proportions, wardrobe, props, and spatial anchor>.`
+      : "<Subject 1> is the <camera-observable age, face, hair, adult proportions, wardrobe, props, and spatial anchor>.",
+    ...(firstFrameTag
+      ? [`${firstFrameTag} is the first frame of [Shot 1], showing <exact starting composition and lighting anchor>.`]
+      : []),
+    ...(assets.audioTags.length > 0
+      ? [
+          `${assets.audioTags[0]} is the <voice-timbre reference for <Subject 1> (S1) / ambient or music reference>.`,
+        ]
+      : []),
     "",
     "summary:",
     is30s
-      ? `[${assets.hasAnyRefs ? "reference generation" : "director generation"}] SUB-PART 1 of 2 (0-15s, ${aspectLabel}) — <1 concise paragraph summarizing this unit's beats and continuity>`
-      : `[${assets.hasAnyRefs ? "reference generation" : "director generation"}] 0-15s (${aspectLabel}) — <1 concise paragraph summarizing the clip and reference roles>`,
+      ? `[${taskPrefix}] SUB-PART 1 of 2 (0-15s, ${aspectLabel}) — <1 concise English paragraph using only already-defined labels to summarize subjects, beats, and reference roles>`
+      : `[${taskPrefix}] <1 concise English paragraph (${aspectLabel}) using only already-defined labels to summarize subjects, shot flow, and reference roles>`,
     "",
     "retention_analysis:",
     assets.hasAnyRefs
-      ? "<Subject 1> (appears in [Shot 1], ...): fully_preserved - <locked face, hair, wardrobe, relative scale, lighting Kelvin>. (Official markers: fully_preserved / partially_preserved / attribute_transfer / weak_reference for visuals; fully_copy / partially_copy / reference / weak_reference for audio.)"
-      : "<Subject 1> (appears in [Shot 1], ...): fully_preserved - <locked face, hair, proportions, wardrobe, props, lighting color temperature, and set geometry across cuts>.",
+      ? "<Subject 1> (appears in [Shot 1], [Shot 2], ...): fully_preserved - <locked face, hair, wardrobe, relative scale, lighting Kelvin>. (Use exact official markers: fully_preserved / partially_preserved / attribute_transfer / weak_reference for visuals; fully_copy / partially_copy / reference / weak_reference for audio. Omit (S1)/(S2) from retention_analysis.)"
+      : "<Subject 1> (appears in [Shot 1], [Shot 2], ...): fully_preserved - <locked face, hair, proportions, wardrobe, props, lighting Kelvin, and fixed set landmarks across cuts>.",
     "",
     "detailed_description:",
-    "PART RULE: <1 concise sentence stating what plays in this 15s unit>.",
+    `<1-2 concise English sentences BEFORE [Shot 1] establishing overall visual style, directional lighting in Kelvin, color palette, lens texture, and ${aspectLabel} framing.>`,
     dialogueMode === "silent"
-      ? "Speaker mapping: N/A"
-      : "Speaker mapping: (S1) = <Subject 1 / speaker description & voice timbre> (list visible lip-moving speakers only, or N/A if silent).",
-    "[Shot 1] At 00:00.000: <framing, lens/DOF, lighting in Kelvin, single-intent camera move, blocking/action, micro-expressions, and visible dialogue as (S1) says: <d>[Chinese] ...</d>>",
-    "[Shot 2] At 00:04.200: <strictly increasing timestamp within 00:15.000...>",
-    "SET LOCK - <fixed architecture, props, weather, and light Kelvin>.",
-    "APPEARANCE & PROPORTION LOCK - <screen side left/right, wardrobe state, relative heights, and hand/prop ownership>.",
-    `STYLE TAIL: <optics, grain, color palette, and ${aspectLabel}>.`,
+      ? `[Shot 1] <Opening shot with NO timestamp: ${firstFrameTag ? `the shot begins from ${firstFrameTag}, showing ` : ""}framing, fixed landmarks, left/right screen placement, single-intent natural-English camera move (motion type + optional amplitude/speed), grounded gaze, visible start state -> primary action -> settled end state, with all characters' lips remaining closed.>`
+      : `[Shot 1] <Opening shot with NO timestamp: ${firstFrameTag ? `the shot begins from ${firstFrameTag}, showing ` : ""}framing, fixed landmarks, left/right screen placement, single-intent natural-English camera move (motion type + optional amplitude/speed), grounded gaze, visible start state -> primary action -> end state, and visible speech as <Subject 1> (S1) speaks in a <timbre/pace>, <d>[Chinese] ...</d> followed immediately by natural mouth closure.>`,
+    "[Shot 2] At 00:04.500, the shot cuts to <strictly increasing cut timestamp below 00:15.000 using official cut phrasing, carrying over locked left/right geography, wardrobe, and prop state...>",
     "",
     "overall_soundscape:",
-    "<Timecoded three-layer soundscape covering each shot: ambient bed, near-field cloth/prop foley, and breath/voice acoustics with indoor/outdoor reverb; place off-screen/POV vocalizations here without lip-sync.>",
+    "<1-4 continuous English sentences in ONE paragraph summarizing ambient room tone, physical contact foley, and non-verbal human sounds (breath, footsteps, cloth rustle) across the clip without repeating spoken dialogue or lyrics. Use N/A only for complete silence.>",
     "",
     "non_diegetic_music:",
-    "<1-2 concise English sentences on instrumentation, tempo, and dynamics, or N/A if score-free.>",
+    "<1-3 concrete English sentences describing audience-only instrumentation, tempo, rhythm, and dynamic progression without abstract emotional labels, or N/A if score-free.>",
     "",
     "Direction & Hard Constraints:",
     `- Visual Style: ${ENGLISH_STYLE_RULES[input.style]}`,
     `- ${FIDELITY_RULES[fidelity].en}`,
     `- ${POV_RULES[pov].en}`,
     `- ${DIALOGUE_RULES[dialogueMode].en}`,
-    "- Reserve angle brackets strictly for <Subject N>, <d>[Chinese] ...</d>, and <scenetrans> (if a line crosses a cut). Keep uppercase NEVER, NO, ZERO, DO NOT out of shot prose.",
-    "- Keep all [Shot N] At mm:ss.sss timestamps strictly increasing and strictly below 00:15.000 in each 15s unit. Budget spoken Chinese at 3-4 characters/second (<= 18 Chinese chars per line) with the speaker's mouth clearly visible.",
+    "- Official Shot Timing: [Shot 1] carries NO timestamp; [Shot 2] and later MUST start with strictly increasing cut timestamps below 00:15.000 (`[Shot 2] At 00:04.500, the shot cuts to...`).",
+    "- Reserve angle brackets strictly for <Subject N>, <d>[Language] ...</d>, <scenetrans>, <cutoff>, and supplied reference tags. Write visual prose in positive camera-observable phrasing.",
+    "- Budget spoken Chinese at 3-4 characters/second (<= 18 Chinese chars per line) with standard punctuation only, clear mouth visibility during speech, and clear mouth closure immediately afterward.",
   ];
 
   if (input.stage === "refine") {
@@ -514,13 +634,64 @@ function buildFormatInstructions(
   return modeLines.join("\n");
 }
 
+function buildVisionBibleMessages(
+  input: H3PromptAssistInput,
+  assets: ReturnType<typeof buildAssetTagList>,
+  validVision: H3VisionAttachment[],
+): H3ChatMessage[] {
+  const effectiveAdultMode = resolveAdultMode(input);
+  const systemLines = [
+    "You are a Lead Concept Artist and Continuity Supervisor extracting reusable Subject Bible visual anchors from reference images for MiniMax H3 video generation.",
+    "Output ONLY clean, concise plain-text anchor entries (one compact paragraph/bullet per supplied image tag such as @图片1, @图片2), written in Simplified Chinese with precise visual descriptors suitable for cross-shot locking.",
+    "For each image, document strictly what is visibly present according to its assigned role:",
+    "- Character / Portrait: approximate adult age, facial structure, eye/brow features, hairstyle and hair color, skin tone/texture, body build, posture, distinctive marks/accessories.",
+    "- Outfit / Wardrobe: exact garment pieces, colors, fabric materials (silk, lace, wool, denim, leather), drape, seams, footwear.",
+    "- Scene / Prop / First Frame: architecture, fixed spatial landmarks (left/center/right), key props, lighting direction and approximate color temperature (K), dominant color palette.",
+    "Strict discipline: describe observable visual traits only — omit camera moves, plot invention, greetings, markdown code fences, or commentary. Keep total length concise (under 1,200 Chinese characters).",
+  ];
+  if (effectiveAdultMode === "explicit") {
+    systemLines.push(
+      "Objective fidelity: document visible adult attire, boudoir/lingerie details, skin highlights, and body contours accurately and neutrally without euphemistic omission.",
+    );
+  }
+
+  const userIntroLines = [
+    "请仔细观察以下已上传参考图，提炼为可直接填入「角色视觉档案（Subject Bible）」的客观视觉锚点卡片（供后续纯文本写词反复复用，不再依赖每次重传图片）：",
+    ...(assets.detailedLines.length > 0 ? ["素材用途映射：", ...assets.detailedLines] : []),
+  ];
+  if (input.subjectBible?.trim()) {
+    userIntroLines.push("", "已有视觉档案（请合并补全而非丢失原有声线/设定）：", input.subjectBible.trim());
+  }
+
+  const parts: H3ChatMessageContentPart[] = [
+    { type: "text", text: userIntroLines.join("\n") },
+    ...validVision.flatMap<H3ChatMessageContentPart>((img) => [
+      { type: "text", text: `参考图 ${img.tag}（${img.label}）：` },
+      { type: "image_url", image_url: { url: img.dataUrl } },
+    ]),
+  ];
+
+  return [
+    { role: "system", content: systemLines.join("\n") },
+    { role: "user", content: parts },
+  ];
+}
+
 export function buildPromptAssistMessages(
   input: H3PromptAssistInput,
   customSystemPrompt?: string | null,
 ): H3ChatMessage[] {
+  const assets = buildAssetTagList(input.presetFamily, input.assetCounts, input.assets);
+  const validVision = (input.visionImages ?? [])
+    .filter((item) => item?.dataUrl && item.tag)
+    .slice(0, H3_MAX_VISION_IMAGES);
+
+  if (input.stage === "analyze_vision") {
+    return buildVisionBibleMessages(input, assets, validVision);
+  }
+
   const customSystem = (customSystemPrompt ?? "").trim();
   const baseSystem = customSystem || H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT;
-  const assets = buildAssetTagList(input.presetFamily, input.assetCounts, input.assets);
   const formatBlock = buildFormatInstructions(input, assets);
   const systemBlocks = [baseSystem, formatBlock];
 
@@ -616,9 +787,6 @@ export function buildPromptAssistMessages(
   }
 
   const userText = userLines.join("\n");
-  const validVision = (input.visionImages ?? [])
-    .filter((item) => item?.dataUrl && item.tag)
-    .slice(0, H3_MAX_VISION_IMAGES);
 
   const userContent: H3ChatMessage["content"] =
     validVision.length > 0 && input.stage !== "continue"
@@ -1212,6 +1380,7 @@ async function callOpenAiChat(
 
 function resolveTemperature(input: H3PromptAssistInput): number | null {
   if (input.omitTemperature) return null;
+  if (input.stage === "analyze_vision") return 0.2;
   if (input.stage === "compile" || input.stage === "refine" || input.stage === "continue") {
     return 0.3;
   }
@@ -1225,7 +1394,9 @@ function resolveMaxTokens(input: H3PromptAssistInput): number {
   if (typeof input.maxTokens === "number" && Number.isFinite(input.maxTokens)) {
     return Math.max(512, Math.min(32_768, Math.floor(input.maxTokens)));
   }
+  if (input.stage === "analyze_vision") return 1_600;
   if (input.stage === "script") return 2_400;
+  if (input.format === "h3_base" && input.seconds < 30) return 3_072;
   return input.seconds >= 30 ? 8_192 : 4_096;
 }
 
@@ -1282,16 +1453,30 @@ export async function generateH3VideoPrompt(
   }
 
   const { text: prompt, strippedTags } =
-    input.stage === "script"
-      ? { text: cleaned, strippedTags: [] as string[] }
+    input.stage === "script" || input.stage === "analyze_vision"
+      ? {
+          text:
+            input.stage === "analyze_vision"
+              ? cleaned.slice(0, H3_MAX_SUBJECT_BIBLE_CHARS).trimEnd()
+              : cleaned,
+          strippedTags: [] as string[],
+        }
       : sanitizeOutOfRangeAssetTags(cleaned, input.assetCounts, input.presetFamily);
 
-  const lint = lintH3DirectorPrompt(prompt, {
-    seconds: input.seconds,
-    format: input.format,
-    assetCounts: input.assetCounts,
-    presetFamily: input.presetFamily,
-  });
+  const lint =
+    input.stage === "analyze_vision"
+      ? lintH3DirectorPrompt("", {
+          seconds: input.seconds,
+          format: input.format,
+          assetCounts: input.assetCounts,
+          presetFamily: input.presetFamily,
+        })
+      : lintH3DirectorPrompt(prompt, {
+          seconds: input.seconds,
+          format: input.format,
+          assetCounts: input.assetCounts,
+          presetFamily: input.presetFamily,
+        });
   const latencyMs = Date.now() - startedAt;
 
   return {

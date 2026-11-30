@@ -59,10 +59,22 @@ const promptAssistSchema = z.object({
   stream: z.boolean().default(false),
   userApi: userApiSchema,
   idea: z.string().trim().max(4000).default(""),
-  stage: z.enum(["direct", "script", "compile", "refine", "continue"]).default("direct"),
-  format: z.enum(["h3_official", "cn_storyboard"]).default("h3_official"),
+  stage: z
+    .enum(["direct", "script", "compile", "refine", "continue", "analyze_vision"])
+    .default("direct"),
+  format: z.enum(["h3_official", "h3_base", "cn_storyboard"]).default("h3_official"),
   style: z
-    .enum(["cinematic", "short_drama", "anime", "action", "commercial", "documentary", "sensual"])
+    .enum([
+      "cinematic",
+      "short_drama",
+      "anime",
+      "3d_stylized",
+      "action",
+      "vfx_surreal",
+      "commercial",
+      "documentary",
+      "sensual",
+    ])
     .default("cinematic"),
   fidelity: z.enum(["strict", "expand", "improvise"]).default("expand"),
   pov: z.enum(["auto", "pov", "third"]).default("auto"),
@@ -141,7 +153,11 @@ export async function POST(request: Request) {
       return jsonOk(tested);
     }
 
-    if (body.stage === "compile") {
+    if (body.stage === "analyze_vision") {
+      if (!body.visionImages || body.visionImages.length === 0) {
+        return jsonError("请先上传参考图再提取视觉档案", 400);
+      }
+    } else if (body.stage === "compile") {
       if (!body.draftScript?.trim()) {
         return jsonError("请先生成或填写中文分镜剧本再编译", 400);
       }

@@ -29,6 +29,7 @@ import {
   parseH3DirectorPrompt,
   sanitizeOutOfRangeAssetTags,
 } from "@/lib/h3-video/prompt-director";
+import { H3_DIRECTOR_RECIPES } from "@/lib/h3-video/prompt-recipes";
 
 const { lookupAddresses, requestHttps } = vi.hoisted(() => ({
   lookupAddresses: vi.fn(),
@@ -219,7 +220,19 @@ describe("H3 video prompt-assist message builder", () => {
         "subject_definitions:",
         "retention_analysis:",
         "<d>[Chinese] ...</d>",
-        "(@图片1)",
+        "in @图片1",
+      ],
+    },
+    {
+      name: "official base 3-section I2VA mode",
+      format: "h3_base",
+      images: 1,
+      formatRules: [
+        "Official MiniMax H3 Base 3-Section Protocol",
+        "For the target video, at 0.00 seconds into the target video, @图片1 (from [Shot 1]) is fully referenced.",
+        "integrated_multimodal_description:",
+        "overall_soundscape:",
+        "non_diegetic_music:",
       ],
     },
     {
@@ -277,34 +290,56 @@ describe("H3 video prompt-assist message builder", () => {
 
       expect(system.content).toContain("Strictly consenting adult characters (18+) only.");
       expect(system.content).toContain("Never depict minors or non-consensual content.");
-      expect(system.content).toContain("clear limb boundaries, continuous hand-contact trajectories");
-      expect(system.content).toContain("natural fabric tension and folds, and stable body proportions");
-      expect(system.content).toContain("Avoid fused torsos and extra fingers.");
-      expect(system.content).toContain("screen side (left/right), distinct hair and wardrobe anchors, and shot ownership");
-      expect(system.content).toContain("close-mic breath and soft whispers (<d>[Chinese] ...</d>");
-      expect(system.content).toContain(
-        "delicate fabric rustle, room tone, and understated music on separate audible layers",
-      );
+      expect(system.content).toContain("Positive physical and anatomical precision");
+      expect(system.content).toContain("3/4 or lateral camera angles");
+      expect(system.content).toContain("Single-cycle intimate pacing");
+      expect(system.content).toContain("screen side (left/right), distinct hair and wardrobe anchors, grounded gaze targets");
+      expect(system.content).toContain("default non_diegetic_music to N/A unless the user specifically asks for music");
+      expect(system.content).not.toContain("Avoid fused torsos");
       expect(system.content).toContain("@图片1, @图片2");
 
       if (adultMode === "explicit") {
         expect(system.content).toContain(explicitHeading);
-        expect(system.content).toContain("explicit visual direction without euphemistic softening");
+        expect(system.content).toContain("explicit visual direction with objective cinematographic precision");
         expect(system.content).not.toContain(artisticHeading);
         expect(user.content).toContain("创作分级：18+ 直白写实");
       }
     },
   );
 
-  it("uses unified 6-section protocol for 0-reference 15s requests and forbids asset tags", () => {
+  it("uses official 6-section ref-en protocol for 0-reference 15s requests and forbids asset tags", () => {
     const [system, user] = buildPromptAssistMessages(baseInput);
     expect(system.content).toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);
     expect(system.content).toContain("subject_definitions:");
     expect(system.content).toContain("retention_analysis:");
     expect(system.content).toContain("detailed_description:");
-    expect(system.content).toContain("SET LOCK -");
+    expect(system.content).toContain("[Shot 1] carries NO timestamp");
     expect(system.content).toContain("NO REFERENCE ASSETS SUPPLIED");
     expect(user.content).toContain("无已上传参考素材");
+  });
+
+  it("supports official base 3-section protocol for T2VA and I2VA first-frame alignment", () => {
+    const [t2vaSystem] = buildPromptAssistMessages({
+      ...baseInput,
+      format: "h3_base",
+      style: "vfx_surreal",
+    });
+    expect(t2vaSystem.content).toContain("Official MiniMax H3 Base 3-Section Protocol");
+    expect(t2vaSystem.content).toContain("integrated_multimodal_description:");
+    expect(t2vaSystem.content).toContain("Tactile practical-VFX");
+    expect(t2vaSystem.content).not.toContain("For the target video, at 0.00 seconds");
+
+    const [i2vaSystem] = buildPromptAssistMessages({
+      ...baseInput,
+      format: "h3_base",
+      style: "3d_stylized",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+      assets: [{ kind: "image", index: 1, role: "first_frame", name: "open.png" }],
+    });
+    expect(i2vaSystem.content).toContain(
+      "For the target video, at 0.00 seconds into the target video, @图片1 (from [Shot 1]) is fully referenced.",
+    );
+    expect(i2vaSystem.content).toContain("Pixar-inspired stylized 3D feature animation");
   });
 
   it("instructs 30s requests to produce dual SUB-PART blocks separated by ---------", () => {
@@ -323,7 +358,7 @@ describe("H3 video prompt-assist message builder", () => {
     expect(system.content).toContain("00:00.000-00:15.000");
   });
 
-  it("includes per-asset roles, Subject Bible, fidelity, POV, silent dialogue mode, and extra note", () => {
+  it("includes per-asset roles, official summary task types, Subject Bible, fidelity, POV, silent dialogue, and extra note", () => {
     const [system, user] = buildPromptAssistMessages({
       ...baseInput,
       fidelity: "strict",
@@ -334,17 +369,47 @@ describe("H3 video prompt-assist message builder", () => {
       assetCounts: { images: 2, refVideos: 1, refAudios: 1 },
       assets: [
         { kind: "image", index: 1, role: "character", name: "hero.png" },
-        { kind: "image", index: 2, role: "scene", note: "雨夜霓虹巷" },
+        { kind: "image", index: 2, role: "first_frame", note: "雨夜霓虹巷首帧" },
       ],
     });
     expect(system.content).toContain("Strict fidelity");
     expect(system.content).toContain("First-person POV");
-    expect(system.content).toContain("Speaker mapping: N/A");
+    expect(system.content).toContain("says in an off-screen voiceover");
+    expect(system.content).toContain("zero <d> tags, and zero speaker IDs (S1)");
+    expect(system.content).toContain("[keyframe completion + reference generation + audio reference]");
+    expect(system.content).toContain("@图片2 is the first frame of [Shot 1]");
     expect(system.content).toContain("Always keep camera moves restrained.");
     expect(user.content).toContain("@图片1 [人物外观]：hero.png");
-    expect(user.content).toContain("@图片2 [场景环境]：雨夜霓虹巷");
+    expect(user.content).toContain("@图片2 [首帧构图]：雨夜霓虹巷首帧");
     expect(user.content).toContain("Subject Bible");
     expect(user.content).toContain("黑长发泪痣");
+  });
+
+  it("builds decoupled vision-to-Subject-Bible extraction messages for analyze_vision stage", () => {
+    const [sysArtistic, usrArtistic] = buildPromptAssistMessages({
+      ...baseInput,
+      stage: "analyze_vision",
+      adultMode: "artistic",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+      assets: [{ kind: "image", index: 1, role: "character", name: "lead.png" }],
+      visionImages: [
+        { tag: "@图片1", label: "人物外观", dataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg==" },
+      ],
+    });
+    expect(sysArtistic.content).toContain("Subject Bible");
+    expect(sysArtistic.content).not.toMatch(/nsfw|explicit/i);
+    expect(Array.isArray(usrArtistic.content)).toBe(true);
+
+    const [sysExplicit] = buildPromptAssistMessages({
+      ...baseInput,
+      stage: "analyze_vision",
+      adultMode: "explicit",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+      visionImages: [
+        { tag: "@图片1", label: "人物外观", dataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg==" },
+      ],
+    });
+    expect(sysExplicit.content).toContain("without euphemistic omission");
   });
 
   it("builds multimodal user messages when visionImages are supplied (capped at 4)", () => {
@@ -421,7 +486,7 @@ describe("H3 video prompt-assist message builder", () => {
         String(defaultMessages[0].content).replace(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT, customPrompt),
       );
       expect(system.content).toContain("Official MiniMax H3 6-Section Director Protocol");
-      expect(system.content).toContain("(@图片1)");
+      expect(system.content).toContain("in @图片1");
       expect(system.content).toContain(`\n\n${heading}\n`);
       expect(system.content).toContain("Strictly consenting adult characters (18+) only");
       expect(user).toEqual(defaultMessages[1]);
@@ -528,6 +593,70 @@ describe("H3 director output cleaner, tag sanitizer, parser & linter", () => {
       assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
     });
     expect(dialogueLint.issues.some((i) => i.id === "dialogue_too_long")).toBe(true);
+  });
+
+  it("parses official inline base-en shots, compound speaker IDs, <cutoff>, and flags official H3 lint pitfalls", () => {
+    const baseSample = `integrated_multimodal_description: [Shot 1] Live-action, cinematic, a medium-wide shot frames two runners pausing at a wet stone bridge under 5200K morning mist. The camera pushes in with small amplitude at slow speed as the two runners (S1,S2) shout together, <d>[Chinese] 别回头，继续跑！</d> Immediately afterward their lips close as they sprint forward. [Shot 2] At 00:05.500, the shot cuts to a tight tracking close-up of rain-soaked boots pounding across cobblestones while mist rises off the river and the captain from [Shot 1] glances ahead, <d>[Chinese] 就快到<cutoff></d>
+
+overall_soundscape: Steady morning rain patters across wet stone arches while heavy footsteps splash through shallow puddles, accompanied by rhythmic breathing and wet nylon fabric rustling cleanly in the damp river air.
+
+non_diegetic_music: Sparse low cello pulses at a moderate tempo joined by crisp muted percussion that holds steady through the final frame.`;
+
+    const parsed = parseH3DirectorPrompt(baseSample);
+    expect(parsed.isDirectorFormat).toBe(true);
+    expect(parsed.isBaseFormat).toBe(true);
+    expect(parsed.subParts[0].shots).toHaveLength(2);
+    expect(parsed.subParts[0].shots[0].dialogues[0]).toMatchObject({
+      speaker: "(S1,S2)",
+      text: "别回头，继续跑！",
+    });
+    expect(parsed.subParts[0].shots[1].time).toBe("00:05.500");
+
+    const baseLint = lintH3DirectorPrompt(baseSample, {
+      seconds: 15,
+      format: "h3_base",
+      assetCounts: { images: 0, refVideos: 0, refAudios: 0 },
+    });
+    expect(baseLint.status).toBe("ok");
+    expect(baseLint.issues).toEqual([]);
+    expect(extractContinuityAnchor(baseSample)).toContain("[Shot 2]");
+
+    // Flag dialogue leaked into overall_soundscape, (S1) in retention_analysis, decorative punct, and buzzwords
+    const flawed = VALID_15S_UNIT.replace(
+      "<Subject 1> (appears in [Shot 1], [Shot 2], [Shot 3]): fully_preserved",
+      "<Subject 1> (S1) (appears in [Shot 1], [Shot 2], [Shot 3]): fully_preserved",
+    )
+      .replace("你不该跟到这里。", "你不该跟到这里~~~🔥")
+      .replace("35mm live-action cinema optics", "masterpiece 8K best quality award-winning optics")
+      .replace("distant thunder roll.", "distant thunder roll, <d>[Chinese] 混进声景的台词</d>.");
+
+    const flawedLint = lintH3DirectorPrompt(flawed, {
+      seconds: 15,
+      format: "h3_official",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+    });
+    const issueIds = flawedLint.issues.map((i) => i.id);
+    expect(issueIds.some((id) => id.startsWith("speaker_id_in_retention_"))).toBe(true);
+    expect(issueIds.some((id) => id.startsWith("dialogue_in_soundscape_"))).toBe(true);
+    expect(issueIds).toContain("dialogue_decorative_punct");
+    expect(issueIds).toContain("buzzword_bloat");
+  });
+
+  it("validates every built-in readyPrompt in H3_DIRECTOR_RECIPES cleanly against official lint", () => {
+    expect(H3_DIRECTOR_RECIPES.length).toBeGreaterThanOrEqual(8);
+    const readyRecipes = H3_DIRECTOR_RECIPES.filter((r) => Boolean(r.readyPrompt));
+    expect(readyRecipes.length).toBeGreaterThanOrEqual(2);
+
+    for (const recipe of readyRecipes) {
+      const hasImage1 = recipe.readyPrompt!.includes("@图片1");
+      const lint = lintH3DirectorPrompt(recipe.readyPrompt!, {
+        seconds: 15,
+        format: recipe.recommendedFormat,
+        assetCounts: { images: hasImage1 ? 1 : 0, refVideos: 0, refAudios: 0 },
+      });
+      expect(lint.issues, `Recipe ${recipe.id} should pass lint cleanly`).toEqual([]);
+      expect(lint.status).toBe("ok");
+    }
   });
 });
 
