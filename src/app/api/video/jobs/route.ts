@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ApiRateLimitError } from "@/lib/api-errors";
 import { requireTurnstile } from "@/lib/auth/turnstile";
 import { H3ApiError } from "@/lib/h3-video/client";
+import { H3_MAX_PROMPT_CHARS } from "@/lib/h3-video/prompt-assist-shared";
 import { listUserH3VideoJobs, submitH3VideoJob } from "@/lib/h3-video/service";
 import { requireCurrentUserRecord } from "@/lib/server/current-user";
 import { getErrorMessage, jsonError, jsonOk, parseJsonBody } from "@/lib/server/http";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 const createH3JobSchema = z.object({
   modeName: z.string().trim().min(1, "请选择出片方式").max(64),
-  prompt: z.string().max(4000).optional(),
+  prompt: z.string().max(H3_MAX_PROMPT_CHARS).optional(),
   width: z.number().int().min(256).max(1440).nullable().optional(),
   height: z.number().int().min(256).max(1440).nullable().optional(),
   seconds: z.number().int().min(1).max(60).nullable().optional(),

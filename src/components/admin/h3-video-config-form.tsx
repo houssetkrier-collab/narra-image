@@ -16,7 +16,10 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
 import type { H3VideoAdminConfigDTO } from "@/lib/h3-video/catalog";
-import { H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT } from "@/lib/h3-video/prompt-assist-shared";
+import {
+  H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
+  H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS,
+} from "@/lib/h3-video/prompt-assist-shared";
 import { cn } from "@/lib/utils";
 import { useAdminToast } from "./hooks/use-admin-toast";
 
@@ -763,10 +766,13 @@ export function H3VideoConfigForm({
             value={promptAssistSystemPrompt}
             onChange={(e) => setPromptAssistSystemPrompt(e.target.value)}
             rows={5}
-            maxLength={8000}
-            placeholder="留空时自动启用：MiniMax 官方 3段/6段语法 + 三维运镜 + 说话人/口型锁定 + 微表情与物理动作链（可在上方点击“载入内置默认模板”查看完整原文并修改）"
+            maxLength={H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS}
+            placeholder="留空时自动启用：MiniMax H3 六区块（30s 自动双半段 ---------）+ 光学色温与单意图运镜 + 说话人/口型语速预算 + 三层分时间码声景（可在上方点击“载入内置默认模板”查看完整原文并修改）"
             className="w-full rounded-xl border border-[var(--line)] bg-white px-3.5 py-2.5 font-mono text-xs leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--accent)]"
           />
+          <div className="flex justify-end font-mono text-[10px] text-[var(--ink-soft)]">
+            {promptAssistSystemPrompt.length} / {H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS}
+          </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">

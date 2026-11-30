@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { getEnv } from "@/lib/env";
 import { decryptProviderSecret, encryptProviderSecret } from "@/lib/providers/provider-secret";
 import type { H3VideoAdminConfigDTO } from "./catalog";
+import { H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS } from "./prompt-assist-shared";
 
 export const DEFAULT_H3_BASE_URL = "https://h3.example.invalid";
 
@@ -305,7 +306,7 @@ export async function saveH3VideoConfig(input: {
     promptAssistApiKeyEncrypted,
     promptAssistSystemPrompt:
       input.promptAssistSystemPrompt !== undefined
-        ? input.promptAssistSystemPrompt.trim().slice(0, 8000)
+        ? input.promptAssistSystemPrompt.trim().slice(0, H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS)
         : (existing?.promptAssistSystemPrompt ?? ""),
     updatedById: input.updatedById,
   };

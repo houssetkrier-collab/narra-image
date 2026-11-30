@@ -18,7 +18,17 @@ import {
   testPromptAssistConnection,
   type H3PromptAssistInput,
 } from "@/lib/h3-video/prompt-assist";
-import { H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS } from "@/lib/h3-video/prompt-assist-shared";
+import {
+  H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS,
+  H3_MAX_PROMPT_CHARS,
+} from "@/lib/h3-video/prompt-assist-shared";
+import {
+  cleanDirectorOutput,
+  extractContinuityAnchor,
+  lintH3DirectorPrompt,
+  parseH3DirectorPrompt,
+  sanitizeOutOfRangeAssetTags,
+} from "@/lib/h3-video/prompt-director";
 
 const { lookupAddresses, requestHttps } = vi.hoisted(() => ({
   lookupAddresses: vi.fn(),
@@ -41,6 +51,31 @@ const baseInput: H3PromptAssistInput = {
   height: 768,
   assetCounts: { images: 0, refVideos: 0, refAudios: 0 },
 };
+
+const VALID_15S_UNIT = `subject_definitions:
+<Subject 1> (@图片1): A 28-year-old East Asian swordsman with wet black hair, sharp jawline, realistic 7.5-head adult proportions, wearing a soaked charcoal trench coat over dark utility layers, gripping a matte steel katana on his left hip in a rain-slicked neon alley.
+
+summary:
+[reference generation] 0-15s (16:9 landscape (1344x768)) — Rain-soaked neon alley confrontation as <Subject 1> senses pursuit, turns decisively, draws his blade, and speaks one cold warning line into the storm.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1], [Shot 2], [Shot 3]): fully_preserved - locked facial bone structure, wet fringe strands, charcoal trench coat drape, blade grip, and 3200K warm signage against 5600K rain bounce.
+
+detailed_description:
+PART RULE: Single 15s confrontation opening in the rain-slicked alley ending with <Subject 1> holding his drawn blade ready.
+Speaker mapping: (S1) = <Subject 1>, low gravelly baritone, measured and icy delivery.
+[Shot 1] At 00:00.000: Medium-wide 35mm tracking shot at slow speed from behind <Subject 1> positioned frame-right under flickering 3200K amber neon and 5600K blue rain mist; rainwater sheets down his soaked trench coat as his shoulders tense, chest rising on a sharp inhale, footsteps splashing across dark wet asphalt puddles.
+[Shot 2] At 00:04.500: Close-up 50mm push in with small amplitude at slow speed on <Subject 1>'s three-quarter profile; rainwater beads across his cheek as his eyes flick toward camera-left, brow tightening, right hand sliding cleanly to the wrapped hilt while his left thumb releases the tsuba guard with crisp metallic resistance.
+[Shot 3] At 00:09.200: Medium lateral shot at 3/4 angle holding steady as <Subject 1> pivots into a grounded stance, draws the steel blade in one continuous arc across his torso, settles his weight onto his front foot, faces camera-left with mouth clearly visible, and (S1) says: <d>[Chinese] 你不该跟到这里。</d>
+SET LOCK - Narrow wet neon alley, dark glistening asphalt puddles, warm 3200K shop sign on left wall, cool 5600K rain curtain in background.
+APPEARANCE & PROPORTION LOCK - <Subject 1> maintains 7.5-head adult proportions, charcoal wet trench coat, blade held firmly in right hand on screen-right.
+STYLE TAIL: 35mm live-action cinema optics, fine film grain, rich shadow separation, wet cloth weight, 16:9 landscape (1344x768).
+
+overall_soundscape:
+00:00.000-00:04.500: Steady heavy rain pounding alley asphalt, distant neon transformer hum, heavy wet boot splashes and drenched coat rustle. 00:04.500-00:09.200: Raindrops pattering on fabric, crisp metallic thumb click releasing blade guard, controlled breath inhale. 00:09.200-00:15.000: Clean steel draw ring cutting through storm bed, gritty low baritone voice with damp brick-wall slapback reverb, distant thunder roll.
+
+non_diegetic_music:
+Minimal low bowed cello drone pulsing softly beneath the rain, swelling slightly on the blade draw.`;
 
 beforeEach(() => {
   resetH3PromptAssistRateLimitForTests();
@@ -101,7 +136,10 @@ describe("H3 video prompt-assist URL normalization & rate limit", () => {
   });
 
   it("rejects a DNS result set that includes a private address", async () => {
-    lookupAddresses.mockResolvedValue([{ address: "8.8.8.8", family: 4 }, { address: "::ffff:7f00:1", family: 6 }]);
+    lookupAddresses.mockResolvedValue([
+      { address: "8.8.8.8", family: 4 },
+      { address: "::ffff:7f00:1", family: 6 },
+    ]);
 
     await expect(assertSafePublicApiUrl("https://api.example.com/v1")).rejects.toThrow("内网");
     expect(requestHttps).not.toHaveBeenCalled();
@@ -121,8 +159,9 @@ describe("H3 video prompt-assist message builder", () => {
   const artisticHeading = "【18+ Art-House Direction】";
   const explicitHeading = "【18+ Direct Realism】";
 
-  it("allows up to 16,000 characters in a custom system prompt", () => {
+  it("allows up to 16,000 characters in custom system prompts and final H3 prompts", () => {
     expect(H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS).toBe(16_000);
+    expect(H3_MAX_PROMPT_CHARS).toBe(16_000);
   });
 
   it("directs the model to fill in missing details and return one prompt without asking questions", () => {
@@ -140,6 +179,7 @@ describe("H3 video prompt-assist message builder", () => {
     expect(buildPromptAssistMessages({ ...input, nsfw: false })).toEqual(standardMessages);
     expect(buildPromptAssistMessages({ ...input, nsfw: true, adultMode: "off" })).toEqual(standardMessages);
     for (const { content } of standardMessages) {
+      expect(typeof content).toBe("string");
       expect(content).not.toContain(artisticHeading);
       expect(content).not.toContain(explicitHeading);
       expect(content).not.toContain("创作分级");
@@ -159,13 +199,14 @@ describe("H3 video prompt-assist message builder", () => {
 
   it.each([
     {
-      name: "official 3-section base mode",
+      name: "official 6-section zero-ref mode",
       format: "h3_official",
       images: 0,
       formatRules: [
-        "T2VA, 3 Core Sections",
-        "integrated_multimodal_description:",
-        "strictly increasing timestamps",
+        "Official MiniMax H3 6-Section Director Protocol",
+        "subject_definitions:",
+        "retention_analysis:",
+        "NO REFERENCE ASSETS SUPPLIED",
         "<d>[Chinese] ...</d>",
       ],
     },
@@ -174,9 +215,9 @@ describe("H3 video prompt-assist message builder", () => {
       format: "h3_official",
       images: 1,
       formatRules: [
-        "Ref2VA, 6 Sections",
+        "Official MiniMax H3 6-Section Director Protocol",
         "subject_definitions:",
-        "Keep all shot cut timestamps strictly increasing",
+        "retention_analysis:",
         "<d>[Chinese] ...</d>",
         "(@图片1)",
       ],
@@ -201,7 +242,7 @@ describe("H3 video prompt-assist message builder", () => {
     for (const rule of formatRules) {
       expect(standardSystem.content).toContain(rule);
     }
-    expect(system.content.startsWith(`${standardSystem.content}\n\n${artisticHeading}\n`)).toBe(true);
+    expect(String(system.content).startsWith(`${standardSystem.content}\n\n${artisticHeading}\n`)).toBe(true);
     expect(system.content).toContain("warm/cool chiaroscuro");
     expect(user.content).toMatch(/风格倾向：性感氛围：[^\n]*慢推镜[^\n]*\n创作分级：18\+ 艺术张力/);
     for (const { content } of artisticMessages) {
@@ -225,57 +266,104 @@ describe("H3 video prompt-assist message builder", () => {
     }
   });
 
-  it.each(["artistic", "explicit"] as const)("%s uses consenting-adult-only direction and H3 continuity rules", (adultMode) => {
-    const [system, user] = buildPromptAssistMessages({
-      ...baseInput,
-      adultMode,
-      assetCounts: { ...baseInput.assetCounts, images: 2 },
-    });
+  it.each(["artistic", "explicit"] as const)(
+    "%s uses consenting-adult-only direction and H3 continuity rules",
+    (adultMode) => {
+      const [system, user] = buildPromptAssistMessages({
+        ...baseInput,
+        adultMode,
+        assetCounts: { ...baseInput.assetCounts, images: 2 },
+      });
 
-    expect(system.content).toContain("Strictly consenting adult characters (18+) only.");
-    expect(system.content).toContain("Never depict minors or non-consensual content.");
-    expect(system.content).toContain("clear limb boundaries, continuous hand-contact trajectories");
-    expect(system.content).toContain("natural fabric tension and folds, and stable body proportions");
-    expect(system.content).toContain("Avoid fused torsos and extra fingers.");
-    expect(system.content).toContain("screen side (left/right), distinct hair and wardrobe anchors, and shot ownership");
-    expect(system.content).toContain("close-mic breath and soft whispers (<d>[Chinese] ...</d>");
-    expect(system.content).toContain("delicate fabric rustle, room tone, and understated music on separate audible layers");
-    expect(system.content).toContain("@图片1, @图片2");
+      expect(system.content).toContain("Strictly consenting adult characters (18+) only.");
+      expect(system.content).toContain("Never depict minors or non-consensual content.");
+      expect(system.content).toContain("clear limb boundaries, continuous hand-contact trajectories");
+      expect(system.content).toContain("natural fabric tension and folds, and stable body proportions");
+      expect(system.content).toContain("Avoid fused torsos and extra fingers.");
+      expect(system.content).toContain("screen side (left/right), distinct hair and wardrobe anchors, and shot ownership");
+      expect(system.content).toContain("close-mic breath and soft whispers (<d>[Chinese] ...</d>");
+      expect(system.content).toContain(
+        "delicate fabric rustle, room tone, and understated music on separate audible layers",
+      );
+      expect(system.content).toContain("@图片1, @图片2");
 
-    if (adultMode === "explicit") {
-      expect(system.content).toContain(explicitHeading);
-      expect(system.content).toContain("explicit visual direction without euphemistic softening");
-      expect(system.content).not.toContain(artisticHeading);
-      expect(user.content).toContain("创作分级：18+ 直白写实");
-    }
-  });
+      if (adultMode === "explicit") {
+        expect(system.content).toContain(explicitHeading);
+        expect(system.content).toContain("explicit visual direction without euphemistic softening");
+        expect(system.content).not.toContain(artisticHeading);
+        expect(user.content).toContain("创作分级：18+ 直白写实");
+      }
+    },
+  );
 
-  it("routes 0-reference h3_official requests to Official Base 3-section format", () => {
+  it("uses unified 6-section protocol for 0-reference 15s requests and forbids asset tags", () => {
     const [system, user] = buildPromptAssistMessages(baseInput);
     expect(system.content).toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);
-    expect(system.content).toContain("integrated_multimodal_description");
-    expect(system.content).toContain("overall_soundscape");
-    expect(system.content).toContain("non_diegetic_music");
-    expect(system.content).not.toContain("retention_analysis");
+    expect(system.content).toContain("subject_definitions:");
+    expect(system.content).toContain("retention_analysis:");
+    expect(system.content).toContain("detailed_description:");
+    expect(system.content).toContain("SET LOCK -");
+    expect(system.content).toContain("NO REFERENCE ASSETS SUPPLIED");
     expect(user.content).toContain("无已上传参考素材");
   });
 
-  it("routes multi-asset h3_official requests to Ref2VA 6-section format bound to @图片N tags", () => {
-    const [system, user] = buildPromptAssistMessages({
+  it("instructs 30s requests to produce dual SUB-PART blocks separated by ---------", () => {
+    const [system] = buildPromptAssistMessages({
       ...baseInput,
-      assetCounts: { images: 2, refVideos: 1, refAudios: 1 },
+      modeName: "plus_30",
+      modeLabel: "30 秒横屏",
+      seconds: 30,
+      width: 1184,
+      height: 672,
     });
-    expect(system.content).toContain("subject_definitions:");
-    expect(system.content).toContain("retention_analysis:");
-    expect(system.content).toContain("@图片1, @图片2, @视频1, @音频1");
-    expect(user.content).toContain("@图片1、@图片2");
+    expect(system.content).toContain("30s DUAL SUB-PART STRUCTURE");
+    expect(system.content).toContain("---------");
+    expect(system.content).toContain("SUB-PART 1");
+    expect(system.content).toContain("SUB-PART 2");
+    expect(system.content).toContain("00:00.000-00:15.000");
   });
 
-  it("supports two-stage Chinese script preview and compile stage", () => {
-    const [scriptSystem] = buildPromptAssistMessages({
+  it("includes per-asset roles, Subject Bible, fidelity, POV, silent dialogue mode, and extra note", () => {
+    const [system, user] = buildPromptAssistMessages({
       ...baseInput,
-      stage: "script",
+      fidelity: "strict",
+      pov: "pov",
+      dialogueMode: "silent",
+      subjectBible: "女主 24 岁，黑长发泪痣，炭黑羊绒大衣。",
+      extraDirectorNote: "Always keep camera moves restrained.",
+      assetCounts: { images: 2, refVideos: 1, refAudios: 1 },
+      assets: [
+        { kind: "image", index: 1, role: "character", name: "hero.png" },
+        { kind: "image", index: 2, role: "scene", note: "雨夜霓虹巷" },
+      ],
     });
+    expect(system.content).toContain("Strict fidelity");
+    expect(system.content).toContain("First-person POV");
+    expect(system.content).toContain("Speaker mapping: N/A");
+    expect(system.content).toContain("Always keep camera moves restrained.");
+    expect(user.content).toContain("@图片1 [人物外观]：hero.png");
+    expect(user.content).toContain("@图片2 [场景环境]：雨夜霓虹巷");
+    expect(user.content).toContain("Subject Bible");
+    expect(user.content).toContain("黑长发泪痣");
+  });
+
+  it("builds multimodal user messages when visionImages are supplied (capped at 4)", () => {
+    const [, user] = buildPromptAssistMessages({
+      ...baseInput,
+      assetCounts: { images: 5, refVideos: 0, refAudios: 0 },
+      visionImages: Array.from({ length: 5 }, (_, idx) => ({
+        tag: `@图片${idx + 1}`,
+        label: "人物外观",
+        dataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+      })),
+    });
+    expect(Array.isArray(user.content)).toBe(true);
+    const parts = user.content as Array<{ type: string }>;
+    expect(parts.filter((p) => p.type === "image_url")).toHaveLength(4);
+  });
+
+  it("supports script, compile, refine, and continue stages", () => {
+    const [scriptSystem] = buildPromptAssistMessages({ ...baseInput, stage: "script" });
     expect(scriptSystem.content).toContain("第一阶段 · 中文分镜剧本确认");
 
     const [, compileUser] = buildPromptAssistMessages({
@@ -285,6 +373,23 @@ describe("H3 video prompt-assist message builder", () => {
     });
     expect(compileUser.content).toContain("已确认的中文分镜剧本");
     expect(compileUser.content).toContain("你迟到了");
+
+    const [refineSystem, refineUser] = buildPromptAssistMessages({
+      ...baseInput,
+      stage: "refine",
+      currentPrompt: VALID_15S_UNIT,
+      refineInstruction: "把 Shot 2 改为极近特写",
+    });
+    expect(refineSystem.content).toContain("LOCAL REFINE MODE");
+    expect(refineUser.content).toContain("把 Shot 2 改为极近特写");
+
+    const [contSystem, contUser] = buildPromptAssistMessages({
+      ...baseInput,
+      stage: "continue",
+      currentPrompt: "subject_definitions:\n<Subject 1>: ...",
+    });
+    expect(contSystem.content).toContain("TRUNCATION RECOVERY MODE");
+    expect(contUser.content).toContain("被截断的草稿");
   });
 
   it("respects custom admin system prompt override", () => {
@@ -296,36 +401,133 @@ describe("H3 video prompt-assist message builder", () => {
   it.each([
     { adultMode: "artistic", heading: artisticHeading },
     { adultMode: "explicit", heading: explicitHeading },
-  ] as const)("replaces only the base director prompt in $adultMode with skipping disabled", ({ adultMode, heading }) => {
-    const input: H3PromptAssistInput = {
-      ...baseInput,
-      adultMode,
-      assetCounts: { ...baseInput.assetCounts, images: 1 },
-    };
-    const customPrompt = "Favor wide compositions and practical lighting.";
-    const defaultMessages = buildPromptAssistMessages(input);
-    const [system, user] = buildPromptAssistMessages(
-      { ...input, skipBuiltInAdultInstructions: false },
-      ` \n${customPrompt}\n `,
-    );
+  ] as const)(
+    "replaces only the base director prompt in $adultMode with skipping disabled",
+    ({ adultMode, heading }) => {
+      const input: H3PromptAssistInput = {
+        ...baseInput,
+        adultMode,
+        assetCounts: { ...baseInput.assetCounts, images: 1 },
+      };
+      const customPrompt = "Favor wide compositions and practical lighting.";
+      const defaultMessages = buildPromptAssistMessages(input);
+      const [system, user] = buildPromptAssistMessages(
+        { ...input, skipBuiltInAdultInstructions: false },
+        ` \n${customPrompt}\n `,
+      );
 
-    expect(defaultMessages[0].content).toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);
-    expect(system.content).toBe(
-      defaultMessages[0].content.replace(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT, customPrompt),
-    );
-    expect(system.content).toContain("Ref2VA, 6 Sections");
-    expect(system.content).toContain("(@图片1)");
-    expect(system.content).toContain(`\n\n${heading}\n`);
-    expect(system.content).toContain("Strictly consenting adult characters (18+) only");
-    expect(user).toEqual(defaultMessages[1]);
+      expect(defaultMessages[0].content).toContain(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT);
+      expect(system.content).toBe(
+        String(defaultMessages[0].content).replace(H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT, customPrompt),
+      );
+      expect(system.content).toContain("Official MiniMax H3 6-Section Director Protocol");
+      expect(system.content).toContain("(@图片1)");
+      expect(system.content).toContain(`\n\n${heading}\n`);
+      expect(system.content).toContain("Strictly consenting adult characters (18+) only");
+      expect(user).toEqual(defaultMessages[1]);
 
-    const skipInput = { ...input, skipBuiltInAdultInstructions: true };
-    expect(buildPromptAssistMessages(skipInput, customPrompt)).toEqual(
-      buildPromptAssistMessages({ ...input, adultMode: "off" }, customPrompt),
+      const skipInput = { ...input, skipBuiltInAdultInstructions: true };
+      expect(buildPromptAssistMessages(skipInput, customPrompt)).toEqual(
+        buildPromptAssistMessages({ ...input, adultMode: "off" }, customPrompt),
+      );
+      for (const blankPrompt of [undefined, "", " \n\t "]) {
+        expect(buildPromptAssistMessages(skipInput, blankPrompt)).toEqual(defaultMessages);
+      }
+    },
+  );
+});
+
+describe("H3 director output cleaner, tag sanitizer, parser & linter", () => {
+  it("strips thinking blocks, markdown fences, and outer quotes without clipping valid 30s prompts", () => {
+    const body = "A".repeat(7500);
+    const cleaned = cleanDirectorOutput(
+      `<think>internal chain of thought</think>\n\`\`\`text\n${body}\n\`\`\``,
     );
-    for (const blankPrompt of [undefined, "", " \n\t "]) {
-      expect(buildPromptAssistMessages(skipInput, blankPrompt)).toEqual(defaultMessages);
-    }
+    expect(cleaned).toBe(body);
+    expect(cleanDirectorOutput("<thinking>unclosed thought without end")).toBe("");
+  });
+
+  it("sanitizes out-of-range asset tags while preserving valid tags and spoken dialogue", () => {
+    const sample =
+      "<Subject 1> (@图片1) meets <Subject 2> (@图片3) near <Picture 1>. (S1) says: <d>[Chinese] 看看@图片9和@视频2</d>";
+    const result = sanitizeOutOfRangeAssetTags(sample, { images: 1, refVideos: 0, refAudios: 0 });
+    expect(result.strippedTags).toEqual(["@图片3", "<Picture 1>"]);
+    expect(result.text).toContain("@图片1");
+    expect(result.text).not.toContain("@图片3");
+    expect(result.text).not.toContain("<Picture 1>");
+    expect(result.text).toContain("<d>[Chinese] 看看@图片9和@视频2</d>");
+  });
+
+  it("passes lint on a well-formed 15s six-section prompt and parses subjects, shots, and dialogues", () => {
+    const lint = lintH3DirectorPrompt(VALID_15S_UNIT, {
+      seconds: 15,
+      format: "h3_official",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+    });
+    expect(lint.status).toBe("ok");
+    expect(lint.shotCount).toBe(3);
+    expect(lint.issues).toEqual([]);
+
+    const parsed = parseH3DirectorPrompt(VALID_15S_UNIT);
+    expect(parsed.isDirectorFormat).toBe(true);
+    expect(parsed.subjects).toHaveLength(1);
+    expect(parsed.subParts[0].shots).toHaveLength(3);
+    expect(parsed.subParts[0].shots[2].dialogues[0]).toMatchObject({
+      speaker: "(S1)",
+      text: "你不该跟到这里。",
+      hanCount: 7,
+    });
+
+    const anchor = extractContinuityAnchor(VALID_15S_UNIT);
+    expect(anchor).toContain("subject_definitions:");
+    expect(anchor).toContain("[Shot 3]");
+  });
+
+  it("passes lint on a valid 30s dual sub-part prompt and flags missing --------- or bad timestamps", () => {
+    const dual30s = `${VALID_15S_UNIT}\n\n---------\n\n${VALID_15S_UNIT}`;
+    const okLint = lintH3DirectorPrompt(dual30s, {
+      seconds: 30,
+      format: "h3_official",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+    });
+    expect(okLint.status).toBe("ok");
+    expect(okLint.subPartCount).toBe(2);
+    expect(okLint.shotCount).toBe(6);
+
+    const missingSplit = lintH3DirectorPrompt(VALID_15S_UNIT, {
+      seconds: 30,
+      format: "h3_official",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+    });
+    expect(missingSplit.status).toBe("error");
+    expect(missingSplit.issues.some((i) => i.id === "subpart_split_30s")).toBe(true);
+
+    const badTimecode = VALID_15S_UNIT.replace("At 00:09.200:", "At 00:16.500:");
+    const timeLint = lintH3DirectorPrompt(badTimecode, {
+      seconds: 15,
+      format: "h3_official",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+    });
+    expect(timeLint.status).toBe("error");
+    expect(timeLint.issues.some((i) => i.id.startsWith("timecode_overflow_"))).toBe(true);
+
+    const unusedAsset = lintH3DirectorPrompt(VALID_15S_UNIT, {
+      seconds: 15,
+      format: "h3_official",
+      assetCounts: { images: 2, refVideos: 0, refAudios: 0 },
+    });
+    expect(unusedAsset.issues.some((i) => i.id === "asset_tag_unused")).toBe(true);
+
+    const longLine = VALID_15S_UNIT.replace(
+      "你不该跟到这里。",
+      "这是一句明显超过十八个汉字长度限制并且肯定会让角色口型读不完的超长对白。",
+    );
+    const dialogueLint = lintH3DirectorPrompt(longLine, {
+      seconds: 15,
+      format: "h3_official",
+      assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+    });
+    expect(dialogueLint.issues.some((i) => i.id === "dialogue_too_long")).toBe(true);
   });
 });
 
@@ -388,7 +590,9 @@ describe("H3 video prompt-assist refusal detection", () => {
     "环境声场：",
     "背景配乐：",
   ])("lets the H3 marker %s take precedence over refusal phrases", (marker) => {
-    expect(detectPromptAssistRefusal(`${marker} <d>[Chinese] 抱歉，我无法答应你</d> "I'm sorry, I can't stay"`)).toBe(false);
+    expect(
+      detectPromptAssistRefusal(`${marker} <d>[Chinese] 抱歉，我无法答应你</d> "I'm sorry, I can't stay"`),
+    ).toBe(false);
     expect(detectPromptAssistRefusal(`I'm sorry, I cannot assist with that request.\n${marker}`)).toBe(false);
     expect(detectPromptAssistRefusal(`出于安全考虑，我不能放你进去。\n${marker}\nI have to decline.`)).toBe(false);
   });
@@ -434,7 +638,7 @@ describe("H3 video prompt-assist API client", () => {
   const byok = { enforcePublicHttps: true };
 
   function mockPinnedResponse(statusCode: number, writeBody: (stream: PassThrough) => void) {
-    const upstream = Object.assign(new PassThrough(), { statusCode });
+    const upstream = Object.assign(new PassThrough(), { statusCode, headers: {} });
     requestHttps.mockImplementation((_options, respond: (message: typeof upstream) => void) =>
       Object.assign(new EventEmitter(), {
         end() {
@@ -447,21 +651,29 @@ describe("H3 video prompt-assist API client", () => {
   }
 
   it("pins BYOK HTTPS to the first validated DNS answer and keeps the original Host and SNI", async () => {
-    lookupAddresses.mockResolvedValueOnce([{ address: "8.8.8.8", family: 4 }, { address: "8.8.4.4", family: 4 }]);
-    mockPinnedResponse(200, (stream) => stream.end(JSON.stringify({ choices: [{ message: { content: "OK" } }] })));
+    lookupAddresses.mockResolvedValueOnce([
+      { address: "8.8.8.8", family: 4 },
+      { address: "8.8.4.4", family: 4 },
+    ]);
+    mockPinnedResponse(200, (stream) =>
+      stream.end(JSON.stringify({ choices: [{ message: { content: "OK" } }] })),
+    );
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
     await expect(testPromptAssistConnection(config, byok)).resolves.toMatchObject({ ok: true, preview: "OK" });
     expect(lookupAddresses).toHaveBeenCalledExactlyOnceWith("api.example.com", { all: true, verbatim: true });
-    expect(requestHttps).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      hostname: "8.8.8.8",
-      headers: expect.objectContaining({ Host: "api.example.com:8443" }),
-      method: "POST",
-      path: "/v1/chat/completions",
-      port: "8443",
-      servername: "api.example.com",
-      signal: expect.any(AbortSignal),
-    }), expect.any(Function));
+    expect(requestHttps).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        hostname: "8.8.8.8",
+        headers: expect.objectContaining({ Host: "api.example.com:8443" }),
+        method: "POST",
+        path: "/v1/chat/completions",
+        port: "8443",
+        servername: "api.example.com",
+        signal: expect.any(AbortSignal),
+      }),
+      expect.any(Function),
+    );
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -539,12 +751,13 @@ describe("H3 video prompt-assist API client", () => {
     expect(upstream.destroyed).toBe(true);
   });
 
-  it("strips accidental markdown code fences and clamps output under 4000 chars", async () => {
-    const longBody = "A".repeat(4200);
+  it("strips thinking blocks and markdown fences, cleans out-of-range tags, and preserves 30s prompts up to 16k", async () => {
+    const long30s = `${VALID_15S_UNIT}\n\n---------\n\n${VALID_15S_UNIT}`;
+    const rawContent = `<think>plan shots carefully</think>\n\`\`\`text\n${long30s} (@图片3)\n\`\`\``;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(
         JSON.stringify({
-          choices: [{ message: { content: "```text\n" + longBody + "\n```" } }],
+          choices: [{ finish_reason: "stop", message: { content: rawContent } }],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
@@ -554,26 +767,105 @@ describe("H3 video prompt-assist API client", () => {
       {
         baseUrl: "https://api.deepseek.com",
         apiKey: "sk-test",
-        model: "deepseek-chat",
+        model: "deepseek-reasoner",
+        systemPrompt: "",
+      },
+      {
+        ...baseInput,
+        seconds: 30,
+        assetCounts: { images: 1, refVideos: 0, refAudios: 0 },
+        omitTemperature: true,
+        maxTokens: 10_000,
+      },
+    );
+
+    const reqBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body)) as Record<string, unknown>;
+    expect(reqBody).not.toHaveProperty("temperature");
+    expect(reqBody.max_tokens).toBe(10_000);
+    expect(res.model).toBe("deepseek-reasoner");
+    expect(res.truncated).toBe(false);
+    expect(res.strippedTags).toEqual(["@图片3"]);
+    expect(res.prompt).not.toContain("<think>");
+    expect(res.prompt).not.toContain("@图片3");
+    expect(res.prompt.length).toBeGreaterThan(4000);
+    expect(res.lint.status).toBe("ok");
+    expect(res.debug.endpointHost).toBe("api.deepseek.com");
+    expect(res.debug.temperature).toBeNull();
+  });
+
+  it("streams SSE deltas, separates reasoning_content, and detects finish_reason=length truncation", async () => {
+    const encoder = new TextEncoder();
+    const sseChunks = [
+      `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "Thinking through camera angles..." } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "<think>hidden</think>subject_definitions:\n" } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "<Subject 1>: A traveler in rain." }, finish_reason: "length" }] })}\n\n`,
+      "data: [DONE]\n\n",
+    ];
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of sseChunks) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      }),
+    );
+
+    const deltas: string[] = [];
+    const phases: string[] = [];
+    const res = await generateH3VideoPrompt(
+      {
+        baseUrl: "https://api.deepseek.com",
+        apiKey: "sk-test",
+        model: "deepseek-reasoner",
         systemPrompt: "",
       },
       baseInput,
+      {
+        stream: true,
+        onDelta: (text) => deltas.push(text),
+        onProgress: (p) => phases.push(p.phase),
+      },
     );
 
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "https://api.deepseek.com/v1/chat/completions",
-      expect.objectContaining({ method: "POST" }),
-    );
-    expect(res.model).toBe("deepseek-chat");
-    expect(res.prompt.length).toBeLessThanOrEqual(3950);
-    expect(res.prompt.startsWith("```")).toBe(false);
+    expect(phases).toContain("thinking");
+    expect(phases).toContain("writing");
+    expect(deltas.join("")).not.toContain("hidden");
+    expect(res.prompt).toContain("subject_definitions:");
+    expect(res.truncated).toBe(true);
+    expect(res.finishReason).toBe("length");
   });
 
-  it("throws a typed refusal error instead of returning a refused expansion", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({
-        choices: [{ message: { content: "I'm sorry, I cannot assist with that request." } }],
-      })),
+  it("throws a typed refusal error when model refuses or hits content_filter", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: "I'm sorry, I cannot assist with that request." } }],
+        }),
+      ),
+    );
+
+    await expect(
+      generateH3VideoPrompt(
+        {
+          baseUrl: "https://api.deepseek.com",
+          apiKey: "sk-test",
+          model: "deepseek-chat",
+          systemPrompt: "",
+        },
+        baseInput,
+      ),
+    ).rejects.toBeInstanceOf(PromptAssistRefusalError);
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: "content_filter", message: { content: "" } }],
+        }),
+      ),
     );
 
     await expect(

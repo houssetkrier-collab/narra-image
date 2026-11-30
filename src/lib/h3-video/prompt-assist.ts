@@ -10,19 +10,38 @@ import { isPrivateAddress } from "@/lib/server/safe-remote-url";
 import { formatPromptAssetTag, type H3PresetFamily } from "./catalog";
 import type { ResolvedPromptAssistConfig } from "./config";
 import {
+  getImageAssetRoleLabel,
   H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
+  H3_MAX_VISION_IMAGES,
   type H3AdultMode,
+  type H3PromptAssetMeta,
   type H3PromptAssistStage,
+  type H3PromptDialogueMode,
+  type H3PromptFidelity,
   type H3PromptOutputFormat,
+  type H3PromptPov,
   type H3PromptStyleId,
+  type H3VisionAttachment,
 } from "./prompt-assist-shared";
+import {
+  cleanDirectorOutput,
+  H3_SUBPART_SEPARATOR,
+  lintH3DirectorPrompt,
+  sanitizeOutOfRangeAssetTags,
+  type H3PromptLintResult,
+} from "./prompt-director";
 
 export {
   H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT,
   type H3AdultMode,
+  type H3PromptAssetMeta,
   type H3PromptAssistStage,
+  type H3PromptDialogueMode,
+  type H3PromptFidelity,
   type H3PromptOutputFormat,
+  type H3PromptPov,
   type H3PromptStyleId,
+  type H3VisionAttachment,
 };
 
 export type H3PromptAssistInput = {
@@ -30,6 +49,9 @@ export type H3PromptAssistInput = {
   stage: H3PromptAssistStage;
   format: H3PromptOutputFormat;
   style: H3PromptStyleId;
+  fidelity?: H3PromptFidelity;
+  pov?: H3PromptPov;
+  dialogueMode?: H3PromptDialogueMode;
   nsfw?: boolean;
   adultMode?: H3AdultMode;
   skipBuiltInAdultInstructions?: boolean;
@@ -44,14 +66,62 @@ export type H3PromptAssistInput = {
     refVideos: number;
     refAudios: number;
   };
+  assets?: H3PromptAssetMeta[];
+  visionImages?: H3VisionAttachment[];
   currentPrompt?: string;
   draftScript?: string;
+  subjectBible?: string;
+  extraDirectorNote?: string;
+  refineInstruction?: string;
+  omitTemperature?: boolean;
+  maxTokens?: number;
 };
 
-const PROMPT_ASSIST_TIMEOUT_MS = 60_000;
+export type H3ChatMessageContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+export type H3ChatMessage = {
+  role: "system" | "user";
+  content: string | H3ChatMessageContentPart[];
+};
+
+export type H3PromptAssistDebugSnapshot = {
+  model: string;
+  endpointHost: string;
+  stream: boolean;
+  temperature: number | null;
+  maxTokens: number;
+  finishReason: string;
+  truncated: boolean;
+  latencyMs: number;
+  visionCount: number;
+  strippedTags: string[];
+  systemPreview: string;
+  userPreview: string;
+};
+
+export type H3PromptAssistResult = {
+  prompt: string;
+  model: string;
+  finishReason: string;
+  truncated: boolean;
+  strippedTags: string[];
+  lint: H3PromptLintResult;
+  latencyMs: number;
+  debug: H3PromptAssistDebugSnapshot;
+};
+
+export type H3PromptAssistProgressEvent = {
+  phase: "thinking" | "writing";
+  chars: number;
+  thinkingChars: number;
+};
+
+const PROMPT_ASSIST_TIMEOUT_MS = 150_000;
 const PROMPT_ASSIST_TEST_TIMEOUT_MS = 20_000;
-const MAX_OUTPUT_CHARS = 3950;
 const MAX_AI_RESPONSE_BYTES = 256 * 1024;
+const MAX_AI_STREAM_BYTES = 2 * 1024 * 1024;
 
 const RATE_LIMIT = 12;
 const RATE_WINDOW_MS = 60_000;
@@ -84,14 +154,76 @@ export function resetH3PromptAssistRateLimitForTests() {
   nextRateSweep = 0;
 }
 
-const STYLE_HINTS: Record<H3PromptStyleId, string> = {
-  cinematic: "电影大片质感：强调大画幅景深层次、真实光源色温、克制调度与高质感视听留白。",
-  short_drama: "竖屏/横屏短剧节奏：前 3 秒立刻抛冲突或情绪钩子，台词干脆有反转，近景微表情与情绪递进强。",
-  anime: "精致二次元/国风动画：明确赛璐璐或厚涂光影、动态线条与发丝衣摆惯性，配乐氛围鲜明。",
-  action: "高动态动作打戏：严格写清站位→起手→攻击路径→真实接触/格挡→受击重心偏移→反击恢复稳态，杜绝瞬移和武器复制。",
-  commercial: "高端商业广告：强调材质高光、慢动作细节、节奏精准的剪辑切点与干净利落的产品/画面记忆点。",
-  documentary: "纪实写实风格：自然光、手持微晃或跟拍、真实环境底噪与松弛自然的人声表演，减少刻意配乐。",
-  sensual: "性感氛围：用暖色明暗对照光勾勒轮廓，以慢推镜和浅景深捕捉织物纹理与肌肤质感，细写停留的视线与呼吸微变化，配以近距离环境声与轻柔 ASMR 声效。",
+const ENGLISH_STYLE_RULES: Record<H3PromptStyleId, string> = {
+  cinematic:
+    "35mm live-action cinema optics with motivated focal lengths and shallow depth of field, directional lighting specified in Kelvin, subtle organic film grain, authentic skin texture, weighted cloth, and measured visual breathing room.",
+  short_drama:
+    "Tight narrative short-drama pacing: open with an immediate emotional or dramatic hook inside the first 3 seconds, crisp eyelines, close-up micro-expressions, and decisive emotional escalation.",
+  anime:
+    "High-craft stylized animation / guofeng anime cinematography: expressive clean linework, luminous rim lighting, deliberate key-pose clarity, hair and garment inertia, and cohesive painterly color palettes.",
+  action:
+    "Kinetic live-action martial/action staging: clear spatial geography, stance -> wind-up -> attack arc -> genuine contact/parry -> center-of-gravity impact shift -> settled recovery. Keep limb and weapon counts continuous.",
+  commercial:
+    "High-end commercial film craft: crisp specular surface highlights, controlled macro/slow-motion product or material beats, rhythmic edit points, and uncluttered visual focal points.",
+  documentary:
+    "Grounded observational realism: natural available light, restrained handheld micro-movement or tracking shots, unforced performances, authentic room tone, and minimal or N/A score.",
+  sensual:
+    "Atmospheric sensual intimacy: warm/cool chiaroscuro contour lighting, slow shallow-DOF push-ins capturing fabric drape and skin texture, lingering eyelines, measured breathing cadence, and layered close-mic ambient/ASMR acoustics.",
+};
+
+const CN_STYLE_HINTS: Record<H3PromptStyleId, string> = {
+  cinematic: "电影大片质感：35mm 光学景深层次、明确光源色温（K）、克制调度与高质感视听留白。",
+  short_drama: "短剧爽剧节奏：前 3 秒立刻抛冲突或情绪钩子，台词干脆有反转，近景微表情与情绪递进强。",
+  anime: "精致二次元/国风动画：明确赛璐璐或厚涂光影、轮廓逆光、发丝衣摆惯性与鲜明氛围配乐。",
+  action: "高动态动作打戏：严格写清站位→起手→攻击路径→真实接触/格挡→受击重心偏移→恢复稳态，保持肢体与兵器连贯。",
+  commercial: "高端商业广告：强调材质高光、慢动作微距细节、精准剪辑切点与清晰视觉记忆点。",
+  documentary: "纪实写实风格：自然可用光、克制手持微晃或跟拍、真实环境底噪与松弛自然表演，减少刻意配乐。",
+  sensual: "性感氛围：暖冷明暗对照光勾勒轮廓，慢推镜与浅景深捕捉织物垂坠与肌肤质感，细写停留视线与呼吸微变化，配近麦分层环境与轻柔 ASMR 声效。",
+};
+
+const FIDELITY_RULES: Record<H3PromptFidelity, { en: string; cn: string }> = {
+  strict: {
+    en: "Strict fidelity: film ONLY the events, characters, setting, and dialogue directly provided by the user. Do not invent new characters, plot twists, extra locations, or a new ending.",
+    cn: "严格还原：仅拍摄用户写明的剧情、人物、场景与台词，不得擅自新增角色、支线事件或改写结局。",
+  },
+  expand: {
+    en: "Cinematic expansion: faithfully preserve the user's core plot, relationships, and dialogue while enriching cinematography, lighting in Kelvin, blocking, micro-expressions, and sound design.",
+    cn: "电影扩写：完整保留用户的核心剧情、人物关系与原话，重点补足镜头调度、光影色温、表演细节与分层音效。",
+  },
+  improvise: {
+    en: "Creative narrative expansion: build a complete, gripping micro-story arc consistent with the user's premise, uploaded assets, and visual bible with a clear setup and payoff.",
+    cn: "自由发挥：围绕用户的创意前提、已上传素材与视觉档案，补全起承转合完整、节奏抓人的短片剧情。",
+  },
+};
+
+const POV_RULES: Record<H3PromptPov, { en: string; cn: string }> = {
+  auto: {
+    en: "Camera POV: choose the perspective that best serves the scene and blocking.",
+    cn: "镜头视角：按剧情需要自动选择最合适的机位视角。",
+  },
+  pov: {
+    en: "First-person POV: shoot strictly through the viewer's eyes. Keep the POV speaker's face off-camera; if the POV speaker speaks, place their voice in overall_soundscape without visible lip-sync.",
+    cn: "第一人称 POV：全程以主观第一视角拍摄，视角主体不出镜；若第一视角角色发声，置于环境声场中且无口型镜头。",
+  },
+  third: {
+    en: "Third-person staging: shoot from an external camera showing clear spatial relationships, eye lines, and full physical interaction between on-screen subjects.",
+    cn: "第三人称同框：以客观摄影机拍摄，清晰交代人物空间站位、视线关系与肢体互动。",
+  },
+};
+
+const DIALOGUE_RULES: Record<H3PromptDialogueMode, { en: string; cn: string }> = {
+  keep: {
+    en: "Dialogue policy (Keep): preserve the user's supplied dialogue verbatim in <d>[Chinese] ...</d>, trimming only lightly if needed for shot timing. Do not invent extra spoken lines unless requested.",
+    cn: "对白策略（保留原话）：完整保留用户提供的台词原话，仅在超长时做极轻度顺口压缩；若用户未写台词，保持无对白或极简呼吸声。",
+  },
+  auto: {
+    en: "Dialogue policy (Auto): keep any supplied dialogue and write natural, concise spoken Chinese lines (<d>[Chinese] ...</d>, <= 18 Chinese chars each) that fit the drama and shot timing.",
+    cn: "对白策略（补全对白）：保留用户原话，并在需要推动剧情的镜头补充自然简短的中文台词（每句不超过 18 个汉字，与镜头时长匹配）。",
+  },
+  silent: {
+    en: "Dialogue policy (Silent): strictly NO spoken dialogue. Set Speaker mapping: N/A, keep all characters' lips closed, and convey emotion purely through gaze, blocking, breathing, foley, and ambient sound.",
+    cn: "对白策略（纯氛围无对白）：全程无任何人物对白，所有人物保持嘴唇闭合，仅靠视线、动作、呼吸、拟音与环境声场推进情绪。",
+  },
 };
 
 const H3_PHYSICAL_CONTINUITY_INSTRUCTIONS = `- Limb and hand continuity: Define clear limb boundaries, continuous hand-contact trajectories, natural fabric tension and folds, and stable body proportions in close contact. Avoid fused torsos and extra fingers.
@@ -111,6 +243,9 @@ const ADULT_EXPLICIT_MODE_INSTRUCTIONS = `【18+ Direct Realism】
 ${H3_PHYSICAL_CONTINUITY_INSTRUCTIONS}
 - Preserve every required MiniMax H3 structural section, timestamp rule, <d>[Chinese] ...</d> dialogue rule, and @图片N reference binding rule as specified in the selected output format above.
 - Output ONLY the clean final prompt text without disclaimers.`;
+
+const NORMAL_FINISH_REASONS = new Set(["", "stop", "end_turn", "completed"]);
+const TRUNCATED_FINISH_REASONS = new Set(["length", "max_tokens"]);
 
 export function resolveAdultMode(input: Pick<H3PromptAssistInput, "adultMode" | "nsfw">): H3AdultMode {
   return input.adultMode ?? (input.nsfw === true ? "artistic" : "off");
@@ -187,11 +322,13 @@ export async function assertSafePublicApiUrl(rawUrl: string): Promise<string> {
 function buildAssetTagList(
   presetFamily: H3PresetFamily,
   counts: H3PromptAssistInput["assetCounts"],
+  assets?: H3PromptAssetMeta[],
 ): {
   hasAnyRefs: boolean;
   imageTags: string[];
   videoTags: string[];
   audioTags: string[];
+  detailedLines: string[];
   summaryText: string;
 } {
   const imageTags = Array.from({ length: Math.max(0, counts.images) }, (_, idx) =>
@@ -211,19 +348,50 @@ function buildAssetTagList(
       imageTags,
       videoTags,
       audioTags,
-      summaryText: "无已上传参考素材（纯文生视音频 T2VA 模式，严禁输出任何 @图片 / <Picture> / @视频 / @音频 标签）",
+      detailedLines: [],
+      summaryText:
+        "无已上传参考素材（纯文生视音频模式：使用纯视觉 <Subject N> 锚定外观，严禁输出任何 @图片 / <Picture> / @视频 / @音频 标签）",
     };
   }
+
+  const metaByKey = new Map<string, H3PromptAssetMeta>();
+  for (const item of assets ?? []) {
+    metaByKey.set(`${item.kind}:${item.index}`, item);
+  }
+
+  const detailedLines: string[] = [];
+  imageTags.forEach((tag, idx) => {
+    const meta = metaByKey.get(`image:${idx + 1}`);
+    const roleLabel = meta ? getImageAssetRoleLabel(meta.role) : "人物外观";
+    const extras = [meta?.note?.trim(), meta?.name?.trim()].filter(Boolean).join(" · ");
+    detailedLines.push(`- ${tag} [${roleLabel}]${extras ? `：${extras}` : ""}`);
+  });
+  videoTags.forEach((tag, idx) => {
+    const meta = metaByKey.get(`video:${idx + 1}`);
+    const extras = [meta?.role?.trim() || "运镜/动作参考", meta?.note?.trim() || meta?.name?.trim()]
+      .filter(Boolean)
+      .join(" · ");
+    detailedLines.push(`- ${tag} [${extras}]`);
+  });
+  audioTags.forEach((tag, idx) => {
+    const meta = metaByKey.get(`audio:${idx + 1}`);
+    const extras = [meta?.role?.trim() || "音色/音频参考", meta?.note?.trim() || meta?.name?.trim()]
+      .filter(Boolean)
+      .join(" · ");
+    detailedLines.push(`- ${tag} [${extras}]`);
+  });
 
   const parts: string[] = [];
   if (imageTags.length > 0) parts.push(`参考图 ${imageTags.length} 张：${imageTags.join("、")}`);
   if (videoTags.length > 0) parts.push(`参考视频 ${videoTags.length} 条：${videoTags.join("、")}`);
   if (audioTags.length > 0) parts.push(`参考音频 ${audioTags.length} 段：${audioTags.join("、")}`);
+
   return {
     hasAnyRefs: true,
     imageTags,
     videoTags,
     audioTags,
+    detailedLines,
     summaryText: parts.join("；"),
   };
 }
@@ -232,95 +400,142 @@ function buildFormatInstructions(
   input: H3PromptAssistInput,
   assets: ReturnType<typeof buildAssetTagList>,
 ): string {
+  const is30s = input.seconds >= 30;
+  const fidelity = input.fidelity ?? "expand";
+  const pov = input.pov ?? "auto";
+  const dialogueMode = input.dialogueMode ?? "keep";
+  const aspectLabel =
+    input.width && input.height
+      ? input.height > input.width
+        ? `9:16 portrait (${input.width}x${input.height})`
+        : `16:9 landscape (${input.width}x${input.height})`
+      : "default aspect";
+
   if (input.stage === "script") {
     return [
       "【当前阶段：第一阶段 · 中文分镜剧本确认】",
-      "请先用简体中文输出一份清晰易审阅的分镜剧本，供用户确认剧情、节奏与台词（本阶段不要输出英文 H3 字段名如 subject_definitions 或 integrated_multimodal_description）。",
+      "请先用简体中文输出一份结构清晰、易审阅的分镜剧本，供用户核对剧情、镜头节奏与中文台词（本阶段不要输出英文 H3 区块头如 subject_definitions 或 detailed_description）。",
       "结构包含：",
-      "1. 画面风格与主体绑定（若已上传参考素材，明确写出每个素材标签对应的角色/场景/声音职责）。",
-      `2. 按 ${input.seconds} 秒拆分的时间轴分镜（例如 [0-4s]、[4-9s]...），每镜写清：景别运镜、动作与微表情、光影细节、声效，以及完整中文台词（每句台词标明说话人、音色/语速/情绪，保证上下文问答闭合）。`,
+      "1. 视觉风格、人物外观锚点与参考素材职责绑定（若已上传素材，逐一标清每个标签负责的外观/服装/场景/声线职责）。",
+      is30s
+        ? "2. 30 秒双半段分镜：明确拆为「前半段 0-15s（3-4 镜）」与「后半段 15-30s（3-4 镜）」，注明两段衔接画面，每镜写清景别运镜、人物动作/微表情、光影色温、拟音与完整中文台词（标说话人/音色/情绪，单句 ≤ 18 字）。"
+        : `2. 按 ${input.seconds} 秒拆分的时间轴分镜（3-4 镜，如 [0-4s]、[4-9s]...），每镜写清景别运镜、人物动作/微表情、光影色温、拟音与完整中文台词（标说话人/音色/情绪，单句 ≤ 18 字）。`,
       "3. 整体环境声场与背景配乐方案。",
-      "输出纯文本，总字数 300-650 字，精炼好读，方便用户微调后再编译为 H3 执行词。",
+      `4. 执行约束：${FIDELITY_RULES[fidelity].cn} ${POV_RULES[pov].cn} ${DIALOGUE_RULES[dialogueMode].cn}`,
+      `输出纯文本，总字数 ${is30s ? "500-950" : "300-650"} 字，精炼好读，便于微调后直接编译为 H3 导演协议。`,
     ].join("\n");
   }
 
   if (input.format === "cn_storyboard") {
     return [
       "【目标输出格式：中文导演分镜提示词（直接提交 H3）】",
-      "- 全文使用简体中文纯文本，直接可复制到 H3 提示词框，不要任何开场白或 Markdown 标记。",
+      "- 全文使用简体中文纯文本，直接可提交到 H3，不要开场白、解释或 Markdown 标记。",
       assets.hasAnyRefs
-        ? `- 开头先用 1 句话精准锚定已上传素材标签（${[...assets.imageTags, ...assets.videoTags, ...assets.audioTags].join("、")}）分别负责的外观、场景、运镜或音色，防串脸防漂移。`
-        : "- 无参考素材，不要编造任何素材标签。",
-      `- 按 ${input.seconds} 秒精确切分时间轴镜头（如 [0-4s]、[4-8s]...），每镜包含景别运镜、人物动作/微表情/物理细节、光影氛围、同步音效与中文对白（标明说话人音色与情绪，旁白需注明人物嘴唇保持闭合）。`,
+        ? `- 开头先用 1-2 句明确绑定所有已上传素材标签（${[...assets.imageTags, ...assets.videoTags, ...assets.audioTags].join("、")}）各自负责的外观、服装、场景、首帧或音色职责，严禁虚构未上传标签。`
+        : "- 无参考素材，不要编造任何 @图片 / @视频 / @音频 标签。",
+      `- 按 ${input.seconds} 秒精确切分时间轴镜头（如 [0-4s]、[4-8s]...${is30s ? "，30 秒可分 6-8 镜" : "，15 秒分 3-4 镜"}），每镜包含单一明确运镜、人物动作与微表情、光影色温、同步拟音与中文对白（单句 ≤ 18 字，旁白注明画面人物嘴唇保持闭合）。`,
+      `- 导演策略：${CN_STYLE_HINTS[input.style]} ${FIDELITY_RULES[fidelity].cn} ${POV_RULES[pov].cn} ${DIALOGUE_RULES[dialogueMode].cn}`,
       "- 末尾另起两行收尾：",
       "环境声场：...",
       "背景配乐：...",
-      `- 字数控制在 ${input.seconds >= 30 ? "450-850" : "260-480"} 字。`,
-    ].join("\n");
-  }
-
-  if (!assets.hasAnyRefs) {
-    return [
-      "【Target Output Format: Official MiniMax H3 Base Mode (T2VA, 3 Core Sections)】",
-      "Write the structural sections in concise, vivid English; preserve spoken dialogue/lyrics verbatim in their original language (e.g. Chinese) inside <d>[Chinese] ...</d>, and keep visible on-screen signs in English double quotes verbatim (e.g. \"营业中\").",
-      "Output EXACTLY these 3 fields in this exact order, separated by a blank line:",
-      "integrated_multimodal_description: [Shot 1] <Visual style & opening framing...> [Shot 2] At 00:04.000, the camera cuts to ...",
-      "",
-      "overall_soundscape: <1-4 English sentences summarizing ambient & physical action sounds across the whole clip; do not repeat dialogue.>",
-      "",
-      "non_diegetic_music: <1-3 English sentences on instrumentation, tempo, rhythm, and dynamics, or N/A if no score.>",
-      "",
-      "Rules:",
-      `- [Shot 1] has NO timestamp; subsequent shots start with strictly increasing timestamps within ${input.seconds}.000s like [Shot 2] At 00:04.000, the camera cuts to...`,
-      "- Assign stable speaker IDs (S1), (S2) only to characters who vocalize; format dialogue as: <speaker description> (S1) says: <d>[Chinese] ...</d>.",
-      "- For voiceover, write: says in an off-screen voiceover: <d>[Chinese] ...</d> while his/her lips remain completely closed.",
-      "- Use <scenetrans> if one line crosses a cut.",
-      `- Target total length: ${input.seconds >= 30 ? "450-750" : "280-460"} English words (never exceed 3500 chars).`,
+      `- 字数控制在 ${is30s ? "550-1100" : "280-620"} 字。`,
     ].join("\n");
   }
 
   const availableTags = [...assets.imageTags, ...assets.videoTags, ...assets.audioTags].join(", ");
-  return [
-    "【Target Output Format: Official MiniMax H3 Full-Reference Mode (Ref2VA, 6 Sections)】",
-    "Write all six sections in concise, vivid English; preserve spoken dialogue/lyrics verbatim in their original language inside <d>[Chinese] ...</d>, and keep visible on-screen text in English double quotes verbatim.",
-    `CRITICAL ASSET TAG BINDING: In subject_definitions, bind each <Subject N> / audio reference strictly to the exact uploaded tags provided by the platform (${availableTags}). Never invent extra tags. If multiple images show the same character, unify them into one <Subject N>.`,
-    "Output EXACTLY these 6 sections in this exact order:",
+  const assetRule = assets.hasAnyRefs
+    ? `CRITICAL ASSET TAG BINDING: Strictly bind EVERY supplied tag (${availableTags}) to its declared role inside subject_definitions (e.g. <Subject 1> (${assets.imageTags[0] || availableTags}): ...). Never invent tags beyond the supplied list. If multiple images show the same character, unify them into one <Subject N>.`
+    : "NO REFERENCE ASSETS SUPPLIED: Define every <Subject N> purely with concrete visual appearance anchors (age, face, hair, body proportions, wardrobe, props) and NEVER output any @图片, <Picture>, @视频, or @音频 tags.";
+
+  const modeLines = [
+    `【Target Output Format: Official MiniMax H3 6-Section Director Protocol (${is30s ? "30s Dual Sub-Parts" : "15s Single Unit"}, ${aspectLabel})】`,
+    "Write all six sections in concise, vivid, camera-observable English; preserve spoken dialogue/lyrics verbatim in their original language inside <d>[Chinese] ...</d>, and keep visible on-screen text verbatim in double quotes.",
+    is30s
+      ? `30s DUAL SUB-PART STRUCTURE: Output SUB-PART 1 (0-15s), then one standalone separator line containing EXACTLY nine hyphens (${H3_SUBPART_SEPARATOR}), then SUB-PART 2 (15-30s). BOTH sub-parts MUST contain all 6 exact headers in order, and BOTH sub-parts reset shot timecodes to 00:00.000-00:15.000. SUB-PART 2's [Shot 1] At 00:00.000 MUST match SUB-PART 1's closing 15s frame (camera direction, lighting, pose, wardrobe, and prop positions). Target 5,000-9,200 characters total (hard cap 12,000).`
+      : "15s SINGLE-UNIT STRUCTURE: Output one complete 6-section block covering 00:00.000-00:15.000 with 3-4 coherent shots (3.2-5.0s each). Target 2,400-4,500 characters total (hard cap 6,000). Do NOT output a --------- separator.",
+    assetRule,
+    "",
+    "Use these EXACT six section headers in exact order for every 15s unit:",
     "subject_definitions:",
-    "<Subject 1> is ... (citing the exact provided tag, e.g. " + (assets.imageTags[0] || availableTags) + ")",
+    "<Subject 1>" +
+      (assets.hasAnyRefs ? ` (${assets.imageTags[0] || availableTags})` : "") +
+      ": <camera-observable age, face, hair, 7.5-head adult proportions, wardrobe, props, and spatial anchor>",
     "",
     "summary:",
-    "[reference generation] <1 short paragraph summarizing the target video and reference roles>",
+    is30s
+      ? `[${assets.hasAnyRefs ? "reference generation" : "director generation"}] SUB-PART 1 of 2 (0-15s, ${aspectLabel}) — <1 concise paragraph summarizing this unit's beats and continuity>`
+      : `[${assets.hasAnyRefs ? "reference generation" : "director generation"}] 0-15s (${aspectLabel}) — <1 concise paragraph summarizing the clip and reference roles>`,
     "",
     "retention_analysis:",
-    "<Subject 1> (appears in [Shot 1], ...): fully_preserved - <what features stay locked>",
-    "(Use ONLY official markers: fully_preserved / partially_preserved / attribute_transfer / weak_reference for visuals; fully_copy / partially_copy / reference / weak_reference for audio.)",
+    assets.hasAnyRefs
+      ? "<Subject 1> (appears in [Shot 1], ...): fully_preserved - <locked face, hair, wardrobe, relative scale, lighting Kelvin>. (Official markers: fully_preserved / partially_preserved / attribute_transfer / weak_reference for visuals; fully_copy / partially_copy / reference / weak_reference for audio.)"
+      : "<Subject 1> (appears in [Shot 1], ...): fully_preserved - <locked face, hair, proportions, wardrobe, props, lighting color temperature, and set geometry across cuts>.",
     "",
     "detailed_description:",
-    "<1-2 sentences setting overall visual style & lighting before [Shot 1].>",
-    "[Shot 1] ... [Shot 2] At 00:04.500, the shot cuts to ...",
+    "PART RULE: <1 concise sentence stating what plays in this 15s unit>.",
+    dialogueMode === "silent"
+      ? "Speaker mapping: N/A"
+      : "Speaker mapping: (S1) = <Subject 1 / speaker description & voice timbre> (list visible lip-moving speakers only, or N/A if silent).",
+    "[Shot 1] At 00:00.000: <framing, lens/DOF, lighting in Kelvin, single-intent camera move, blocking/action, micro-expressions, and visible dialogue as (S1) says: <d>[Chinese] ...</d>>",
+    "[Shot 2] At 00:04.200: <strictly increasing timestamp within 00:15.000...>",
+    "SET LOCK - <fixed architecture, props, weather, and light Kelvin>.",
+    "APPEARANCE & PROPORTION LOCK - <screen side left/right, wardrobe state, relative heights, and hand/prop ownership>.",
+    `STYLE TAIL: <optics, grain, color palette, and ${aspectLabel}>.`,
     "",
     "overall_soundscape:",
-    "<1-4 English sentences summarizing ambient & physical sounds>",
+    "<Timecoded three-layer soundscape covering each shot: ambient bed, near-field cloth/prop foley, and breath/voice acoustics with indoor/outdoor reverb; place off-screen/POV vocalizations here without lip-sync.>",
     "",
     "non_diegetic_music:",
-    "<1-3 English sentences describing audience-only score, or N/A>",
+    "<1-2 concise English sentences on instrumentation, tempo, and dynamics, or N/A if score-free.>",
     "",
-    "Rules:",
-    `- Keep all shot cut timestamps strictly increasing and within ${input.seconds}.000s.`,
-    "- Use <Subject N> (S1) when a defined subject speaks; write dialogue as <d>[Chinese] ...</d>. For voiceover, state that the on-screen character's lips remain completely closed.",
-    `- Keep total output under 3600 characters (${input.seconds >= 30 ? "500-750" : "350-520"} words).`,
-  ].join("\n");
+    "Direction & Hard Constraints:",
+    `- Visual Style: ${ENGLISH_STYLE_RULES[input.style]}`,
+    `- ${FIDELITY_RULES[fidelity].en}`,
+    `- ${POV_RULES[pov].en}`,
+    `- ${DIALOGUE_RULES[dialogueMode].en}`,
+    "- Reserve angle brackets strictly for <Subject N>, <d>[Chinese] ...</d>, and <scenetrans> (if a line crosses a cut). Keep uppercase NEVER, NO, ZERO, DO NOT out of shot prose.",
+    "- Keep all [Shot N] At mm:ss.sss timestamps strictly increasing and strictly below 00:15.000 in each 15s unit. Budget spoken Chinese at 3-4 characters/second (<= 18 Chinese chars per line) with the speaker's mouth clearly visible.",
+  ];
+
+  if (input.stage === "refine") {
+    modeLines.push(
+      "",
+      "【LOCAL REFINE MODE】",
+      "Apply ONLY the user's requested revision in place to the supplied prompt draft. Output the COMPLETE revised prompt preserving all required headers, SUB-PART separators, unaffected shots, timecodes, and visual anchors. Do not summarize or omit untouched sections.",
+    );
+  } else if (input.stage === "continue") {
+    modeLines.push(
+      "",
+      "【TRUNCATION RECOVERY MODE】",
+      "Seamlessly continue the truncated draft from its exact cutoff point and output the COMPLETE finished prompt from beginning to end (including the preserved earlier sections) with valid structure, timecodes, soundscape, and music.",
+    );
+  }
+
+  return modeLines.join("\n");
 }
 
 export function buildPromptAssistMessages(
   input: H3PromptAssistInput,
   customSystemPrompt?: string | null,
-): Array<{ role: "system" | "user"; content: string }> {
+): H3ChatMessage[] {
   const customSystem = (customSystemPrompt ?? "").trim();
   const baseSystem = customSystem || H3_DEFAULT_PROMPT_ASSIST_SYSTEM_PROMPT;
-  const assets = buildAssetTagList(input.presetFamily, input.assetCounts);
+  const assets = buildAssetTagList(input.presetFamily, input.assetCounts, input.assets);
   const formatBlock = buildFormatInstructions(input, assets);
   const systemBlocks = [baseSystem, formatBlock];
+
+  const effectiveAdultMode = resolveAdultMode(input);
+  const skipAdultBlock = Boolean(customSystem) && input.skipBuiltInAdultInstructions === true;
+  if (effectiveAdultMode !== "off" && !skipAdultBlock) {
+    const artistic = effectiveAdultMode === "artistic";
+    systemBlocks.push(artistic ? ADULT_ARTISTIC_MODE_INSTRUCTIONS : ADULT_EXPLICIT_MODE_INSTRUCTIONS);
+  }
+
+  const extraDirectorNote = input.extraDirectorNote?.trim();
+  if (extraDirectorNote) {
+    systemBlocks.push(`【Persistent Director Preferences】\n${extraDirectorNote}`);
+  }
+
   const orientation =
     input.width && input.height
       ? input.height > input.width
@@ -330,22 +545,46 @@ export function buildPromptAssistMessages(
 
   const userLines: string[] = [
     `出片规格：${input.modeLabel}（${input.seconds} 秒，${orientation}）`,
-    `风格倾向：${STYLE_HINTS[input.style]}`,
+    `风格倾向：${CN_STYLE_HINTS[input.style]}`,
   ];
-  const effectiveAdultMode = resolveAdultMode(input);
-  const skipAdultBlock = Boolean(customSystem) && input.skipBuiltInAdultInstructions === true;
+
   if (effectiveAdultMode !== "off" && !skipAdultBlock) {
-    const artistic = effectiveAdultMode === "artistic";
-    systemBlocks.push(artistic ? ADULT_ARTISTIC_MODE_INSTRUCTIONS : ADULT_EXPLICIT_MODE_INSTRUCTIONS);
     userLines.push(
-      artistic
+      effectiveAdultMode === "artistic"
         ? "创作分级：18+ 艺术张力（仅限成年角色自愿场景，用光影、剪影、眼神和呼吸刻画亲密氛围）"
         : "创作分级：18+ 直白写实（仅限成年角色自愿场景，直接、具体地刻画用户指定的亲密场景与声画细节）",
     );
   }
-  userLines.push(`已上传参考素材：${assets.summaryText}`);
 
-  if (input.stage === "compile" && input.draftScript?.trim()) {
+  userLines.push(`已上传参考素材：${assets.summaryText}`);
+  if (assets.detailedLines.length > 0) {
+    userLines.push("素材用途映射：", ...assets.detailedLines);
+  }
+
+  const subjectBible = input.subjectBible?.trim();
+  if (subjectBible) {
+    userLines.push("", "【锁定角色视觉档案（Subject Bible，跨镜头严格复用）】", subjectBible);
+  }
+
+  if (input.stage === "continue" && input.currentPrompt?.trim()) {
+    userLines.push(
+      "",
+      "以下是上次因长度上限被截断的草稿，请无缝补全并输出完整成稿：",
+      input.currentPrompt.trim(),
+    );
+  } else if (input.stage === "refine" && input.currentPrompt?.trim()) {
+    const instruction =
+      input.refineInstruction?.trim() ||
+      input.idea.trim() ||
+      "修复结构与体检问题，优化镜头调度、细节与原生音效表达";
+    userLines.push(
+      "",
+      `【局部微调指令】\n${instruction}`,
+      "",
+      "【当前完整提示词草稿（请在其上就地修改并输出完整版）】",
+      input.currentPrompt.trim(),
+    );
+  } else if (input.stage === "compile" && input.draftScript?.trim()) {
     userLines.push(
       "",
       "请严格基于以下用户已确认的中文分镜剧本与台词，完整保留剧情与原话，编译为最终可执行的 H3 视频提示词：",
@@ -357,10 +596,10 @@ export function buildPromptAssistMessages(
   } else if (input.currentPrompt?.trim()) {
     const trimmedCurrent = input.currentPrompt.trim();
     const trimmedIdea = input.idea.trim();
-    if (!trimmedIdea && trimmedCurrent.length <= 160) {
+    if (!trimmedIdea && trimmedCurrent.length <= 240) {
       userLines.push(
         "",
-        "用户的一句话创作需求（请以此为核心，完整扩写为符合目标时长与规格的多镜头 H3 视频提示词）：",
+        "用户的画面想法（请以此为核心，完整编排为符合目标时长与规格的多镜头 H3 视频提示词）：",
         trimmedCurrent,
       );
     } else {
@@ -376,6 +615,25 @@ export function buildPromptAssistMessages(
     userLines.push("", `用户创作需求：${input.idea.trim()}`);
   }
 
+  const userText = userLines.join("\n");
+  const validVision = (input.visionImages ?? [])
+    .filter((item) => item?.dataUrl && item.tag)
+    .slice(0, H3_MAX_VISION_IMAGES);
+
+  const userContent: H3ChatMessage["content"] =
+    validVision.length > 0 && input.stage !== "continue"
+      ? [
+          { type: "text", text: userText },
+          ...validVision.flatMap<H3ChatMessageContentPart>((img) => [
+            {
+              type: "text",
+              text: `请直接观察以下参考图 ${img.tag}（${img.label}），将其真实人物相貌、发型、服饰材质、配饰、场景光线和构图特征准确写入描述：`,
+            },
+            { type: "image_url", image_url: { url: img.dataUrl } },
+          ]),
+        ]
+      : userText;
+
   return [
     {
       role: "system",
@@ -383,45 +641,52 @@ export function buildPromptAssistMessages(
     },
     {
       role: "user",
-      content: userLines.join("\n"),
+      content: userContent,
     },
   ];
 }
 
-function extractChatContent(payload: unknown): string {
+function extractTextFromContentField(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (!part || typeof part !== "object") return "";
+        const obj = part as { type?: string; text?: string; content?: string };
+        if (obj.type && !["text", "output_text"].includes(obj.type)) return "";
+        return typeof obj.text === "string"
+          ? obj.text
+          : typeof obj.content === "string"
+            ? obj.content
+            : "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function extractChatResponse(payload: unknown): { content: string; finishReason: string } {
   if (!payload || typeof payload !== "object") {
     throw new Error("AI 接口返回格式异常");
   }
   const obj = payload as {
     choices?: Array<{
+      finish_reason?: string | null;
       message?: {
-        content?: string | Array<{ type?: string; text?: string }>;
+        content?: unknown;
       };
     }>;
   };
-  const content = obj.choices?.[0]?.message?.content;
-  if (typeof content === "string") {
-    return content;
+  const first = obj.choices?.[0];
+  const text = extractTextFromContentField(first?.message?.content);
+  if (!text && first?.message?.content === undefined) {
+    throw new Error("AI 接口未返回有效文本内容");
   }
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => (typeof part?.text === "string" ? part.text : ""))
-      .join("");
-  }
-  throw new Error("AI 接口未返回有效文本内容");
-}
-
-function cleanGeneratedPrompt(raw: string): string {
-  let text = raw.trim();
-  // Strip accidental surrounding markdown fences if an LLM ignores plain-text instruction
-  const fenced = text.match(/^```(?:\w+)?\s*\n([\s\S]*?)\n```$/);
-  if (fenced) {
-    text = fenced[1].trim();
-  }
-  if (text.length > MAX_OUTPUT_CHARS) {
-    text = text.slice(0, MAX_OUTPUT_CHARS).trimEnd();
-  }
-  return text;
+  return {
+    content: text,
+    finishReason: typeof first?.finish_reason === "string" ? first.finish_reason : "",
+  };
 }
 
 export class PromptAssistRefusalError extends Error {
@@ -483,44 +748,88 @@ export function detectPromptAssistRefusal(text: string): boolean {
   return Boolean(english || chinese);
 }
 
+function combineAbortSignals(timeoutMs: number, externalSignal?: AbortSignal): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error("AI 提示词生成超时，请重试或切换更快的模型"));
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason ?? new Error("已停止生成"));
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(externalSignal.reason ?? new Error("已停止生成"));
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    },
+  };
+}
+
 function postPinnedChat(
   { url, hostname, addresses }: Awaited<ReturnType<typeof resolveSafePublicApiEndpoint>>,
   headers: Record<string, string>,
   body: string,
   signal: AbortSignal,
-): Promise<{ status: number; body: ReadableStream<Uint8Array> }> {
+): Promise<{ status: number; contentType: string; body: ReadableStream<Uint8Array> }> {
   return new Promise((resolve, reject) => {
-    const fail = () => reject(new Error("AI 提示词接口调用失败"));
+    const fail = (err?: unknown) => {
+      if (signal.aborted) {
+        reject(err instanceof Error ? err : new Error("AI 提示词请求已取消或超时"));
+        return;
+      }
+      reject(new Error("AI 提示词接口调用失败"));
+    };
     try {
-      const request = httpsRequest({
-        agent: false,
-        headers: { ...headers, Host: url.host, "Content-Length": Buffer.byteLength(body) },
-        hostname: addresses[0],
-        method: "POST",
-        path: `${url.pathname}${url.search}`,
-        port: url.port || undefined,
-        servername: isIP(hostname) ? undefined : hostname,
-        signal,
-      }, (upstream) => {
-        const status = upstream.statusCode ?? 502;
-        if (status >= 300 && status < 400) {
-          upstream.resume();
-          reject(new Error("自定义 API 不允许重定向"));
-          upstream.destroy();
-          return;
-        }
-        const stream = Readable.toWeb(upstream, { strategy: { highWaterMark: 0 } });
-        resolve({ status, body: stream as ReadableStream<Uint8Array> });
-      });
+      const request = httpsRequest(
+        {
+          agent: false,
+          headers: { ...headers, Host: url.host, "Content-Length": Buffer.byteLength(body) },
+          hostname: addresses[0],
+          method: "POST",
+          path: `${url.pathname}${url.search}`,
+          port: url.port || undefined,
+          servername: isIP(hostname) ? undefined : hostname,
+          signal,
+        },
+        (upstream) => {
+          const status = upstream.statusCode ?? 502;
+          if (status >= 300 && status < 400) {
+            upstream.resume();
+            reject(new Error("自定义 API 不允许重定向"));
+            upstream.destroy();
+            return;
+          }
+          const rawCt = upstream.headers?.["content-type"];
+          const contentType = Array.isArray(rawCt) ? rawCt.join("; ") : (rawCt ?? "");
+          const stream = Readable.toWeb(upstream, { strategy: { highWaterMark: 0 } });
+          resolve({ status, contentType, body: stream as ReadableStream<Uint8Array> });
+        },
+      );
       request.once("error", fail);
       request.end(body);
-    } catch {
-      fail();
+    } catch (err) {
+      fail(err);
     }
   });
 }
 
-async function readAiResponseText(body: ReadableStream<Uint8Array> | null): Promise<string> {
+async function readAiResponseText(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes = MAX_AI_RESPONSE_BYTES,
+): Promise<string> {
   if (!body) return "";
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
@@ -532,7 +841,7 @@ async function readAiResponseText(body: ReadableStream<Uint8Array> | null): Prom
       });
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_AI_RESPONSE_BYTES) {
+      if (total > maxBytes) {
         void reader.cancel().catch(() => undefined);
         throw new Error("AI 提示词接口返回内容过大");
       }
@@ -542,6 +851,208 @@ async function readAiResponseText(body: ReadableStream<Uint8Array> | null): Prom
     reader.releaseLock();
   }
   return Buffer.concat(chunks, total).toString("utf8");
+}
+
+function createThinkTagStreamFilter() {
+  let inThink = false;
+  let pending = "";
+
+  return {
+    push(chunk: string): { visible: string; thinkingDelta: number } {
+      let data = pending + chunk;
+      pending = "";
+      let visible = "";
+      let thinkingDelta = 0;
+
+      while (data.length > 0) {
+        if (!inThink) {
+          const openMatch = data.match(/<(?:think|thinking|cot|reasoning)\b[^>]*>/i);
+          if (openMatch && openMatch.index !== undefined) {
+            visible += data.slice(0, openMatch.index);
+            data = data.slice(openMatch.index + openMatch[0].length);
+            inThink = true;
+            continue;
+          }
+          // Hold possible trailing partial opening tag like "<thi"
+          const tailStart = data.lastIndexOf("<");
+          if (tailStart !== -1 && data.length - tailStart < 16 && !data.includes(">", tailStart)) {
+            visible += data.slice(0, tailStart);
+            pending = data.slice(tailStart);
+            break;
+          }
+          visible += data;
+          break;
+        } else {
+          const closeMatch = data.match(/<\/(?:think|thinking|cot|reasoning)\s*>/i);
+          if (closeMatch && closeMatch.index !== undefined) {
+            thinkingDelta += closeMatch.index;
+            data = data.slice(closeMatch.index + closeMatch[0].length);
+            inThink = false;
+            continue;
+          }
+          const tailStart = data.lastIndexOf("<");
+          if (tailStart !== -1 && data.length - tailStart < 18 && !data.includes(">", tailStart)) {
+            thinkingDelta += tailStart;
+            pending = data.slice(tailStart);
+            break;
+          }
+          thinkingDelta += data.length;
+          break;
+        }
+      }
+
+      return { visible, thinkingDelta };
+    },
+    flush(): string {
+      if (!inThink && pending) {
+        const out = pending;
+        pending = "";
+        return out;
+      }
+      pending = "";
+      return "";
+    },
+  };
+}
+
+async function readAiSseStream(
+  body: ReadableStream<Uint8Array> | null,
+  callbacks: {
+    onDelta?: (delta: string) => void;
+    onProgress?: (progress: H3PromptAssistProgressEvent) => void;
+  },
+): Promise<{ content: string; finishReason: string }> {
+  if (!body) {
+    throw new Error("AI 接口未返回有效文本内容");
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const filter = createThinkTagStreamFilter();
+
+  let totalBytes = 0;
+  let lineBuffer = "";
+  let rawFallbackBuffer = "";
+  let sawSseEvent = false;
+  let rawContent = "";
+  let visibleChars = 0;
+  let thinkingChars = 0;
+  let finishReason = "";
+
+  const processDataPayload = (payloadText: string) => {
+    const trimmed = payloadText.trim();
+    if (!trimmed || trimmed === "[DONE]") return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") return;
+    const obj = parsed as {
+      error?: { message?: string } | string;
+      choices?: Array<{
+        finish_reason?: string | null;
+        delta?: {
+          content?: unknown;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
+        };
+        message?: { content?: unknown };
+      }>;
+    };
+    if (obj.error) {
+      const msg = typeof obj.error === "string" ? obj.error : obj.error.message;
+      throw new Error(msg || "AI 流式接口返回错误");
+    }
+    const choice = obj.choices?.[0];
+    if (!choice) return;
+    if (typeof choice.finish_reason === "string" && choice.finish_reason) {
+      finishReason = choice.finish_reason;
+    }
+    const reasoningChunk = choice.delta?.reasoning_content ?? choice.delta?.reasoning;
+    if (typeof reasoningChunk === "string" && reasoningChunk.length > 0) {
+      thinkingChars += reasoningChunk.length;
+      callbacks.onProgress?.({ phase: "thinking", chars: visibleChars, thinkingChars });
+    }
+    const contentChunk =
+      choice.delta?.content !== undefined
+        ? extractTextFromContentField(choice.delta.content)
+        : choice.message?.content !== undefined
+          ? extractTextFromContentField(choice.message.content)
+          : "";
+    if (contentChunk) {
+      rawContent += contentChunk;
+      const { visible, thinkingDelta } = filter.push(contentChunk);
+      if (thinkingDelta > 0) {
+        thinkingChars += thinkingDelta;
+        callbacks.onProgress?.({ phase: "thinking", chars: visibleChars, thinkingChars });
+      }
+      if (visible) {
+        visibleChars += visible.length;
+        callbacks.onDelta?.(visible);
+        callbacks.onProgress?.({ phase: "writing", chars: visibleChars, thinkingChars });
+      }
+    }
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read().catch(() => {
+        throw new Error("AI 提示词接口读取流式响应失败");
+      });
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_AI_STREAM_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        throw new Error("AI 提示词接口返回内容过大");
+      }
+      const chunk = decoder.decode(value, { stream: true });
+      if (!sawSseEvent && rawFallbackBuffer.length < MAX_AI_RESPONSE_BYTES) {
+        rawFallbackBuffer += chunk;
+      }
+      lineBuffer += chunk;
+      const lines = lineBuffer.split(/\r?\n/);
+      lineBuffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.startsWith("data:")) {
+          sawSseEvent = true;
+          processDataPayload(line.slice(5));
+        }
+      }
+    }
+    const tail = decoder.decode();
+    if (tail) {
+      lineBuffer += tail;
+      if (!sawSseEvent && rawFallbackBuffer.length < MAX_AI_RESPONSE_BYTES) {
+        rawFallbackBuffer += tail;
+      }
+    }
+    if (lineBuffer.startsWith("data:")) {
+      sawSseEvent = true;
+      processDataPayload(lineBuffer.slice(5));
+    }
+    const flushed = filter.flush();
+    if (flushed) {
+      visibleChars += flushed.length;
+      callbacks.onDelta?.(flushed);
+      callbacks.onProgress?.({ phase: "writing", chars: visibleChars, thinkingChars });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  // Fallback when an OpenAI-compatible relay ignores stream:true and replies with plain JSON
+  if (!sawSseEvent && rawFallbackBuffer.trim().startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawFallbackBuffer);
+    } catch {
+      throw new Error("AI 提示词接口返回的不是合法 JSON");
+    }
+    return extractChatResponse(parsed);
+  }
+
+  return { content: rawContent, finishReason };
 }
 
 function formatAiErrorDetail(message: string, apiKey: string, isByok: boolean): string {
@@ -569,93 +1080,251 @@ function formatAiErrorDetail(message: string, apiKey: string, isByok: boolean): 
   return (redacted + message.slice(start)).replace(/\s+/g, " ").trim().slice(0, isByok ? 120 : 160);
 }
 
+function safeEndpointHost(rawBaseUrl: string): string {
+  try {
+    return new URL(normalizeOpenAiCompletionsUrl(rawBaseUrl)).host;
+  } catch {
+    return "";
+  }
+}
+
+function serializeDebugMessageContent(content: H3ChatMessage["content"]): string {
+  if (typeof content === "string") return content;
+  return content
+    .map((part) => {
+      if (part.type === "text") return part.text;
+      const approxKb = Math.max(1, Math.round((part.image_url.url.length * 3) / 4 / 1024));
+      return `[image_url: base64 ~${approxKb}KB]`;
+    })
+    .join("\n");
+}
+
 async function callOpenAiChat(
   config: Pick<ResolvedPromptAssistConfig, "baseUrl" | "apiKey" | "model">,
-  messages: Array<{ role: "system" | "user"; content: string }>,
-  options: { maxTokens: number; temperature: number; timeoutMs: number; enforcePublicHttps?: boolean },
-): Promise<string> {
+  messages: H3ChatMessage[],
+  options: {
+    maxTokens: number;
+    temperature: number | null;
+    timeoutMs: number;
+    enforcePublicHttps?: boolean;
+    stream?: boolean;
+    signal?: AbortSignal;
+    onDelta?: (delta: string) => void;
+    onProgress?: (progress: H3PromptAssistProgressEvent) => void;
+  },
+): Promise<{ content: string; finishReason: string }> {
   const isByok = options.enforcePublicHttps === true;
-  const headers = {
+  const wantStream = options.stream === true;
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${config.apiKey}`,
+    ...(wantStream ? { Accept: "text/event-stream, application/json" } : {}),
   };
-  const body = JSON.stringify({
+
+  const payload: Record<string, unknown> = {
     model: config.model,
     messages,
-    temperature: options.temperature,
     max_tokens: options.maxTokens,
-    stream: false,
-  });
-  const signal = AbortSignal.timeout(options.timeoutMs);
-  const response = isByok
-    ? await postPinnedChat(await resolveSafePublicApiEndpoint(config.baseUrl), headers, body, signal)
-    : await fetch(normalizeOpenAiCompletionsUrl(config.baseUrl), {
-        method: "POST",
-        headers,
-        body,
-        redirect: "follow",
-        signal,
-        cache: "no-store",
-      }).catch(() => { throw new Error("AI 提示词接口调用失败"); });
+    stream: wantStream,
+  };
+  if (options.temperature !== null) {
+    payload.temperature = options.temperature;
+  }
+  const body = JSON.stringify(payload);
 
-  const rawText = await readAiResponseText(response.body);
-  const ok = response.status >= 200 && response.status < 300;
-  let parsed: unknown;
+  const { signal, cleanup } = combineAbortSignals(options.timeoutMs, options.signal);
   try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    if (ok) throw new Error("AI 提示词接口返回的不是合法 JSON");
-  }
+    const response = isByok
+      ? await postPinnedChat(await resolveSafePublicApiEndpoint(config.baseUrl), headers, body, signal)
+      : await fetch(normalizeOpenAiCompletionsUrl(config.baseUrl), {
+          method: "POST",
+          headers,
+          body,
+          redirect: "follow",
+          signal,
+          cache: "no-store",
+        })
+          .then((res) => ({
+            status: res.status,
+            contentType: res.headers.get("content-type") ?? "",
+            body: res.body,
+          }))
+          .catch((err) => {
+            if (signal.aborted) {
+              throw err instanceof Error ? err : new Error("AI 提示词请求已取消或超时");
+            }
+            throw new Error("AI 提示词接口调用失败");
+          });
 
-  const envelope = parsed && typeof parsed === "object"
-    ? parsed as { error?: unknown; message?: unknown }
-    : undefined;
-  const error = envelope?.error;
-  if (!ok || error) {
-    const message = typeof error === "object" && error && "message" in error ? error.message : error;
-    const detail = formatAiErrorDetail(
-      (typeof message === "string" && message) ||
-        (typeof envelope?.message === "string" && envelope.message) ||
-        (!isByok && parsed === undefined ? rawText : ""),
-      config.apiKey,
-      isByok,
-    );
-    if (ok && !isByok) throw new Error(detail || "AI 接口返回错误");
-    throw new Error(`AI 提示词接口调用失败（HTTP ${response.status}${detail ? `: ${detail}` : ""}）`);
-  }
+    const ok = response.status >= 200 && response.status < 300;
+    const isSse = ok && wantStream && /text\/event-stream/i.test(response.contentType);
 
-  return cleanGeneratedPrompt(extractChatContent(parsed));
+    if (isSse) {
+      return await readAiSseStream(response.body, {
+        onDelta: options.onDelta,
+        onProgress: options.onProgress,
+      });
+    }
+
+    const rawText = await readAiResponseText(response.body, MAX_AI_RESPONSE_BYTES);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      if (ok && wantStream && /(?:^|\n)data:\s*/.test(rawText)) {
+        const fakeStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(rawText));
+            controller.close();
+          },
+        });
+        return await readAiSseStream(fakeStream, {
+          onDelta: options.onDelta,
+          onProgress: options.onProgress,
+        });
+      }
+      if (ok) throw new Error("AI 提示词接口返回的不是合法 JSON");
+    }
+
+    const envelope =
+      parsed && typeof parsed === "object"
+        ? (parsed as { error?: unknown; message?: unknown })
+        : undefined;
+    const error = envelope?.error;
+    if (!ok || error) {
+      const message = typeof error === "object" && error && "message" in error ? error.message : error;
+      const detail = formatAiErrorDetail(
+        (typeof message === "string" && message) ||
+          (typeof envelope?.message === "string" && envelope.message) ||
+          (!isByok && parsed === undefined ? rawText : ""),
+        config.apiKey,
+        isByok,
+      );
+      if (ok && !isByok) throw new Error(detail || "AI 接口返回错误");
+      throw new Error(`AI 提示词接口调用失败（HTTP ${response.status}${detail ? `: ${detail}` : ""}）`);
+    }
+
+    return extractChatResponse(parsed);
+  } finally {
+    cleanup();
+  }
+}
+
+function resolveTemperature(input: H3PromptAssistInput): number | null {
+  if (input.omitTemperature) return null;
+  if (input.stage === "compile" || input.stage === "refine" || input.stage === "continue") {
+    return 0.3;
+  }
+  const fidelity = input.fidelity ?? "expand";
+  if (fidelity === "strict") return 0.3;
+  if (fidelity === "improvise") return 0.72;
+  return 0.52;
+}
+
+function resolveMaxTokens(input: H3PromptAssistInput): number {
+  if (typeof input.maxTokens === "number" && Number.isFinite(input.maxTokens)) {
+    return Math.max(512, Math.min(32_768, Math.floor(input.maxTokens)));
+  }
+  if (input.stage === "script") return 2_400;
+  return input.seconds >= 30 ? 8_192 : 4_096;
 }
 
 export async function generateH3VideoPrompt(
   config: ResolvedPromptAssistConfig,
   input: H3PromptAssistInput,
-  options: { enforcePublicHttps?: boolean } = {},
-): Promise<{ prompt: string; model: string }> {
+  options: {
+    enforcePublicHttps?: boolean;
+    stream?: boolean;
+    signal?: AbortSignal;
+    onDelta?: (delta: string) => void;
+    onProgress?: (progress: H3PromptAssistProgressEvent) => void;
+  } = {},
+): Promise<H3PromptAssistResult> {
+  const startedAt = Date.now();
   const messages = buildPromptAssistMessages(input, config.systemPrompt);
-  const prompt = await callOpenAiChat(config, messages, {
-    maxTokens: input.seconds >= 30 ? 2200 : 1600,
-    temperature: input.stage === "compile" ? 0.35 : 0.65,
+  const temperature = resolveTemperature(input);
+  const maxTokens = resolveMaxTokens(input);
+
+  const { content, finishReason } = await callOpenAiChat(config, messages, {
+    maxTokens,
+    temperature,
     timeoutMs: PROMPT_ASSIST_TIMEOUT_MS,
     enforcePublicHttps: options.enforcePublicHttps,
+    stream: options.stream,
+    signal: options.signal,
+    onDelta: options.onDelta,
+    onProgress: options.onProgress,
   });
-  if (!prompt) {
+
+  const normalizedReason = finishReason.trim().toLowerCase();
+  if (
+    normalizedReason &&
+    !NORMAL_FINISH_REASONS.has(normalizedReason) &&
+    !TRUNCATED_FINISH_REASONS.has(normalizedReason)
+  ) {
+    if (normalizedReason.includes("filter") || normalizedReason.includes("safety")) {
+      throw new PromptAssistRefusalError(
+        `接入的 API 模型触发了内容安全拦截（finish_reason: ${finishReason}），已保留原提示词未覆盖。建议切换到「艺术张力（高过审）」档位或更换限制更宽松的模型。`,
+      );
+    }
+    throw new Error(`AI 生成异常中断（finish_reason: ${finishReason}），请重试`);
+  }
+
+  const cleaned = cleanDirectorOutput(content);
+  const truncated = TRUNCATED_FINISH_REASONS.has(normalizedReason);
+  if (!cleaned) {
     throw new Error("AI 返回了空提示词，请重试");
   }
-  if (detectPromptAssistRefusal(prompt)) {
+  if (!truncated && detectPromptAssistRefusal(cleaned)) {
     throw new PromptAssistRefusalError(
       "你接入的 API 模型拒绝了此次扩写请求（已保留原提示词未覆盖）。建议切换到「艺术张力（高过审）」档位、改用限制更宽松的模型，或调整自定义 System Prompt。",
     );
   }
-  return { prompt, model: config.model };
+
+  const { text: prompt, strippedTags } =
+    input.stage === "script"
+      ? { text: cleaned, strippedTags: [] as string[] }
+      : sanitizeOutOfRangeAssetTags(cleaned, input.assetCounts, input.presetFamily);
+
+  const lint = lintH3DirectorPrompt(prompt, {
+    seconds: input.seconds,
+    format: input.format,
+    assetCounts: input.assetCounts,
+    presetFamily: input.presetFamily,
+  });
+  const latencyMs = Date.now() - startedAt;
+
+  return {
+    prompt,
+    model: config.model,
+    finishReason: finishReason || "stop",
+    truncated,
+    strippedTags,
+    lint,
+    latencyMs,
+    debug: {
+      model: config.model,
+      endpointHost: safeEndpointHost(config.baseUrl),
+      stream: options.stream === true,
+      temperature,
+      maxTokens,
+      finishReason: finishReason || "stop",
+      truncated,
+      latencyMs,
+      visionCount: Math.min(H3_MAX_VISION_IMAGES, (input.visionImages ?? []).length),
+      strippedTags,
+      systemPreview: serializeDebugMessageContent(messages[0].content),
+      userPreview: serializeDebugMessageContent(messages[1].content),
+    },
+  };
 }
 
 export async function testPromptAssistConnection(
   config: Pick<ResolvedPromptAssistConfig, "baseUrl" | "apiKey" | "model">,
-  options: { enforcePublicHttps?: boolean } = {},
+  options: { enforcePublicHttps?: boolean; omitTemperature?: boolean } = {},
 ): Promise<{ ok: true; model: string; preview: string; latencyMs: number }> {
   const startedAt = Date.now();
-  const reply = await callOpenAiChat(
+  const { content } = await callOpenAiChat(
     config,
     [
       {
@@ -669,11 +1338,13 @@ export async function testPromptAssistConnection(
     ],
     {
       maxTokens: 24,
-      temperature: 0,
+      temperature: options.omitTemperature ? null : 0,
       timeoutMs: PROMPT_ASSIST_TEST_TIMEOUT_MS,
       enforcePublicHttps: options.enforcePublicHttps,
+      stream: false,
     },
   );
+  const reply = cleanDirectorOutput(content);
   return {
     ok: true,
     model: config.model,

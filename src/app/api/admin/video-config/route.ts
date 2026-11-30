@@ -10,6 +10,7 @@ import {
   saveH3VideoConfig,
 } from "@/lib/h3-video/config";
 import { testPromptAssistConnection } from "@/lib/h3-video/prompt-assist";
+import { H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS } from "@/lib/h3-video/prompt-assist-shared";
 import { testR2Connection } from "@/lib/h3-video/r2-storage";
 import { requireAdminRecord } from "@/lib/server/current-user";
 import { getErrorMessage, jsonError, jsonOk, parseJsonBody } from "@/lib/server/http";
@@ -36,7 +37,7 @@ const updateSchema = z.object({
   promptAssistModel: z.string().trim().max(128).optional(),
   promptAssistApiKey: z.string().trim().max(512).nullable().optional(),
   clearPromptAssistApiKey: z.boolean().optional(),
-  promptAssistSystemPrompt: z.string().max(8000).optional(),
+  promptAssistSystemPrompt: z.string().max(H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS).optional(),
 });
 
 const testSchema = z.object({

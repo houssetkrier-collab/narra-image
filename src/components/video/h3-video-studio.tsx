@@ -313,6 +313,8 @@ export function H3VideoStudio({
           const previewUrl = URL.createObjectURL(candidates[index]);
           objectUrlsRef.current.add(previewUrl);
           item.previewUrl = previewUrl;
+          item.file = candidates[index];
+          item.role = "character";
         });
         setImages((prev) => [...prev, ...uploadedItems]);
       } else if (target === "video") {
@@ -536,6 +538,11 @@ export function H3VideoStudio({
           sourceVideo={sourceVideo}
           uploadingKind={uploadingKind}
           onUploadFiles={handleUploadFiles}
+          onUpdateImageMeta={(index, patch) => {
+            setImages((prev) =>
+              prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item)),
+            );
+          }}
           onRemoveImage={(index) => {
             const image = images[index];
             if (!image) return;
