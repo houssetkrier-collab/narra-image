@@ -64,6 +64,38 @@ export const loginSchema = z.object({
   turnstileToken: z.string().optional(),
 });
 
+export const forgotPasswordSchema = z.object({
+  email: z.email("请输入正确的邮箱"),
+  turnstileToken: z.string().optional(),
+});
+
+export const resetPasswordSchema = z.object({
+  email: z.email("请输入正确的邮箱"),
+  verificationCode: z.string().trim().regex(/^\d{6}$/, "请输入 6 位数字验证码"),
+  newPassword: z.string().min(8, "新密码至少 8 位").max(72, "密码最多 72 位"),
+  turnstileToken: z.string().optional(),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().optional(),
+  newPassword: z.string().min(8, "新密码至少 8 位").max(72, "密码最多 72 位"),
+});
+
+export const adminResetPasswordSchema = z
+  .object({
+    password: z.string().optional(),
+  })
+  .refine(
+    (value) =>
+      value.password === undefined ||
+      value.password === "" ||
+      (value.password.length >= 8 && value.password.length <= 72),
+    {
+      message: "密码长度需在 8 到 72 位之间",
+      path: ["password"],
+    },
+  );
+
 export const inviteClaimSchema = z.object({
   turnstileToken: z.string().optional(),
 });

@@ -23,13 +23,20 @@ export const getCurrentUserRecord = cache(async () => {
       id: true,
       nickname: true,
       oauthProvider: true,
+      passwordChangedAt: true,
       role: true,
       userNo: true,
     },
   });
 
-  // 封禁用户按未登录处理：等效登出，无需等待 token 过期
+  // 封禁用户或密码已变更后的旧会话按未登录处理：等效登出，无需等待 token 过期
   if (!user || user.bannedAt) {
+    return null;
+  }
+  if (
+    user.passwordChangedAt &&
+    session.issuedAtMs < user.passwordChangedAt.getTime()
+  ) {
     return null;
   }
 

@@ -22,8 +22,11 @@ function getBaseCookieOptions() {
   };
 }
 
-export async function createSession(user: SessionUser) {
-  return createSessionToken(user, getEnv().AUTH_SECRET);
+export async function createSession(
+  user: SessionUser,
+  options?: { issuedAtMs?: number },
+) {
+  return createSessionToken(user, getEnv().AUTH_SECRET, options);
 }
 
 export async function readSession() {
@@ -38,6 +41,10 @@ export async function readSession() {
     const payload = await verifySessionToken(token, getEnv().AUTH_SECRET);
 
     return {
+      issuedAtMs:
+        typeof payload.iatMs === "number" && Number.isFinite(payload.iatMs)
+          ? payload.iatMs
+          : payload.iat * 1000,
       role: payload.role,
       userId: payload.userId,
     };
@@ -49,8 +56,9 @@ export async function readSession() {
 export async function attachSessionCookie(
   response: NextResponse,
   user: SessionUser,
+  options?: { issuedAtMs?: number },
 ) {
-  const token = await createSession(user);
+  const token = await createSession(user, options);
 
   response.cookies.set(SESSION_COOKIE_NAME, token, {
     ...getBaseCookieOptions(),

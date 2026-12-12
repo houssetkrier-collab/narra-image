@@ -12,6 +12,7 @@ type SessionPayload = {
 type StoredSessionPayload = SessionPayload & {
   exp: number;
   iat: number;
+  iatMs?: number;
 };
 
 function toBase64Url(value: string) {
@@ -29,14 +30,17 @@ function signSegment(value: string, secret: string) {
 export async function createSessionToken(
   payload: SessionPayload,
   secret: string,
+  options?: { issuedAtMs?: number },
 ) {
   const header = toBase64Url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const issuedAt = Math.floor(Date.now() / 1000);
+  const issuedAtMs = options?.issuedAtMs ?? Date.now();
+  const issuedAt = Math.floor(issuedAtMs / 1000);
   const body = toBase64Url(
     JSON.stringify({
       ...payload,
       exp: issuedAt + FOURTEEN_DAYS_IN_SECONDS,
       iat: issuedAt,
+      iatMs: issuedAtMs,
     } satisfies StoredSessionPayload),
   );
   const signature = signSegment(`${header}.${body}`, secret);

@@ -5,6 +5,8 @@
 import {
   ArrowUpRight,
   Calendar,
+  Check,
+  Copy,
   Gift,
   ImageIcon,
   KeyRound,
@@ -189,6 +191,7 @@ export function UserDetailDrawer({
           <ImageQuotaGrantForm key={detail.id} userId={detail.id} initialQuota={detail.imageQuota} />
           <VideoQuotaGrantForm key={detail.id + "-video"} userId={detail.id} initialQuota={detail.videoQuota} />
           <UserApiLimitsForm key={detail.id + "-api"} userId={detail.id} limits={detail.apiLimits} />
+          <AdminPasswordResetForm key={detail.id + "-pwd"} userId={detail.id} userEmail={detail.email} />
           {/* Top Summary Strip */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-xl border border-[var(--line)] bg-white p-3.5">
@@ -576,6 +579,120 @@ function UserApiLimitsForm({ userId, limits }: { userId: string; limits: UserApi
         </button>
       </div>
       {message ? <p role="status" className="text-xs text-[var(--ink-soft)]">{message}</p> : null}
+    </form>
+  );
+}
+
+function AdminPasswordResetForm({ userId, userEmail }: { userId: string; userEmail: string }) {
+  const [customPassword, setCustomPassword] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [resultPassword, setResultPassword] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  async function resetPassword() {
+    setError("");
+    setResultPassword(null);
+    setCopied(false);
+
+    if (customPassword.length > 0 && (customPassword.length < 8 || customPassword.length > 72)) {
+      setError("自定义密码长度需在 8 到 72 位之间，或留空自动生成");
+      return;
+    }
+
+    setPending(true);
+    try {
+      const response = await fetch(`/api/admin/users/${userId}/password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(customPassword ? { password: customPassword } : {}),
+      });
+      const result = (await response.json().catch(() => ({}))) as {
+        data?: { temporaryPassword?: string; message?: string };
+        error?: string;
+      };
+      if (!response.ok || !result.data?.temporaryPassword) {
+        throw new Error(result.error || "重置密码失败");
+      }
+      setResultPassword(result.data.temporaryPassword);
+      setCustomPassword("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "重置密码失败，请重试");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function copyPassword() {
+    if (!resultPassword) return;
+    try {
+      await navigator.clipboard.writeText(resultPassword);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("复制失败，请手动选中复制");
+    }
+  }
+
+  return (
+    <form
+      className="grid gap-2.5 rounded-xl border border-[var(--line)] bg-white p-3.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!pending) void resetPassword();
+      }}
+    >
+      <div className="flex items-center gap-1.5">
+        <KeyRound className="size-3.5 text-[#b54722]" aria-hidden />
+        <h3 className="text-sm font-semibold text-[var(--ink)]">重置登录密码</h3>
+      </div>
+      <p className="text-xs text-[var(--ink-soft)]">
+        留空将自动生成 12 位随机密码；重置后 {userEmail} 的旧登录态会立即失效。
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          aria-label="新密码（留空自动生成）"
+          type="text"
+          value={customPassword}
+          onChange={(event) => setCustomPassword(event.target.value)}
+          disabled={pending}
+          placeholder="留空自动生成随机密码，或填 8-72 位"
+          className="min-w-[210px] flex-1 rounded-lg border border-[var(--line)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink)]"
+        />
+        <button
+          type="submit"
+          disabled={pending}
+          className="rounded-lg bg-[#c25934] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#ad4c2a] disabled:opacity-50"
+        >
+          {pending ? "重置中…" : customPassword ? "设为该密码" : "随机重置密码"}
+        </button>
+      </div>
+      {error ? (
+        <p role="alert" className="text-xs text-rose-600">
+          {error}
+        </p>
+      ) : null}
+      {resultPassword ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-800"
+        >
+          <div className="min-w-0">
+            <span className="font-medium">新密码已生效（仅本次展示）：</span>
+            <code className="ml-1.5 rounded bg-white px-1.5 py-0.5 font-mono font-semibold text-[var(--ink)] select-all">
+              {resultPassword}
+            </code>
+          </div>
+          <button
+            type="button"
+            onClick={() => void copyPassword()}
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-800 transition hover:bg-emerald-100"
+          >
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            {copied ? "已复制" : "复制密码"}
+          </button>
+        </div>
+      ) : null}
     </form>
   );
 }

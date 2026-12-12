@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Sparkles } from "lucide-react";
@@ -27,6 +28,7 @@ type AuthFormProps = {
   mode: "login" | "register";
   oauthError?: string | null;
   oauthProviders?: OAuthProvider[];
+  resetNotice?: string | null;
   turnstile?: AuthFormTurnstile | null;
 };
 
@@ -35,12 +37,14 @@ export function AuthForm({
   initialInviteCode = "",
   oauthProviders = [],
   oauthError = null,
+  resetNotice = null,
   turnstile = null,
   emailVerificationRequired = false,
 }: AuthFormProps) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(oauthError);
+  const [notice, setNotice] = useState<string | null>(resetNotice);
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [sendingCode, setSendingCode] = useState(false);
@@ -54,6 +58,7 @@ export function AuthForm({
 
   async function handleSubmit(formData: FormData) {
     setError(null);
+    setNotice(null);
 
     if (requireTurnstile && !turnstileToken) {
       setError("请先完成人机验证");
@@ -157,6 +162,15 @@ export function AuthForm({
 
   return (
     <div className="grid gap-5">
+      {notice ? (
+        <div
+          role="status"
+          className="rounded-2xl border border-emerald-200/80 bg-emerald-50/80 px-4 py-3 text-sm text-emerald-700 backdrop-blur"
+        >
+          {notice}
+        </div>
+      ) : null}
+
       <form ref={formRef} action={handleSubmit} className="grid gap-4">
         <div className="grid gap-2">
           <label htmlFor="auth-email" className="text-xs font-medium uppercase tracking-[0.2em] text-[var(--ink-soft)]">
@@ -203,9 +217,19 @@ export function AuthForm({
         ) : null}
 
         <div className="grid gap-2">
-          <label htmlFor="auth-password" className="text-xs font-medium uppercase tracking-[0.2em] text-[var(--ink-soft)]">
-            密码
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="auth-password" className="text-xs font-medium uppercase tracking-[0.2em] text-[var(--ink-soft)]">
+              密码
+            </label>
+            {mode === "login" ? (
+              <Link
+                href="/forgot-password"
+                className="text-xs font-medium text-[var(--accent)] transition hover:underline"
+              >
+                忘记密码？
+              </Link>
+            ) : null}
+          </div>
           <input
             id="auth-password"
             name="password"

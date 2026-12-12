@@ -4,10 +4,14 @@ import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { getEnv } from "@/lib/env";
+import {
+  EMAIL_RATE_LIMIT_LOCK_ID,
+  sendBrevoEmail,
+} from "@/lib/auth/email-delivery";
 
 const TEN_MINUTES = 10 * 60 * 1000;
 const DAY = 24 * 60 * 60 * 1000;
-const LOCK_ID = 730119112;
+const LOCK_ID = EMAIL_RATE_LIMIT_LOCK_ID;
 
 function digest(email: string, inviteCode: string, code: string) {
   return createHmac("sha256", getEnv().AUTH_SECRET)
@@ -48,13 +52,11 @@ export async function sendRegistrationCode(emailInput: string, inviteCode: strin
   });
 
   try {
-    const response = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: { "api-key": env.RESEND_API_KEY, "Content-Type": "application/json" },
-      body: JSON.stringify({ sender: { name: "画图站", email: env.RESEND_FROM }, to: [{ email }], subject: "画图站注册验证码", textContent: `你的注册验证码是 ${code}，10 分钟内有效。请勿将验证码告诉他人。` }),
-      signal: AbortSignal.timeout(12_000),
+    await sendBrevoEmail({
+      to: email,
+      subject: "画图站注册验证码",
+      textContent: `你的注册验证码是 ${code}，10 分钟内有效。请勿将验证码告诉他人。`,
     });
-    if (!response.ok) throw new Error("发信服务返回错误");
   } catch {
     await db.emailVerification.deleteMany({ where: { email, codeHash } });
     throw new Error("验证码发送失败，请稍后重试");

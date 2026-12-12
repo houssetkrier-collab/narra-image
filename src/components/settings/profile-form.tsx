@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useRef } from "react";
-import { Camera, Save, Loader2, User, Sparkles } from "lucide-react";
+import { Camera, KeyRound, Save, Loader2, User, Sparkles } from "lucide-react";
 
 import { RedeemCodeForm } from "@/components/settings/redeem-code-form";
 
@@ -43,6 +43,15 @@ export function ProfileForm({
   const [unlinkConfirm, setUnlinkConfirm] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
+  const [localHasPassword, setLocalHasPassword] = useState(hasPassword);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordMessage, setPasswordMessage] = useState<{
+    text: string;
+    type: "success" | "error";
+  } | null>(null);
 
   async function handleAvatarUpload(file: File) {
     setUploading(true);
@@ -108,6 +117,62 @@ export function ProfileForm({
       router.refresh();
     } finally {
       setUnlinking(false);
+    }
+  }
+
+  async function handleSavePassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPasswordMessage(null);
+
+    if (localHasPassword && !currentPassword) {
+      setPasswordMessage({ text: "请输入当前密码", type: "error" });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 72) {
+      setPasswordMessage({ text: "新密码长度需在 8 到 72 位之间", type: "error" });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordMessage({ text: "两次输入的新密码不一致", type: "error" });
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const res = await fetch("/api/me/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(localHasPassword ? { currentPassword } : {}),
+          newPassword,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        data?: { hasPassword?: boolean; message?: string };
+        error?: string;
+      };
+      if (!res.ok) {
+        setPasswordMessage({
+          text: json.error || "密码更新失败，请稍后重试",
+          type: "error",
+        });
+        return;
+      }
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      if (json.data?.hasPassword) {
+        setLocalHasPassword(true);
+      }
+      setPasswordMessage({
+        text: json.data?.message || "密码已更新",
+        type: "success",
+      });
+      router.refresh();
+    } catch {
+      setPasswordMessage({ text: "网络异常，请稍后重试", type: "error" });
+    } finally {
+      setSavingPassword(false);
     }
   }
 
@@ -202,7 +267,7 @@ export function ProfileForm({
           ) : null}
 
           {oauthProvider === "linuxdo" ? (
-            hasPassword ? (
+            localHasPassword ? (
               <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--surface-strong)]/40 px-4 py-3">
                 <div>
                   <p className="text-sm font-medium text-[var(--ink)]">LinuxDo</p>
@@ -349,6 +414,115 @@ export function ProfileForm({
             保存修改
           </button>
         </div>
+
+        {/* 账号密码 */}
+        <form
+          onSubmit={(e) => void handleSavePassword(e)}
+          className="studio-card rounded-[1.8rem] p-6"
+        >
+          <div className="flex items-center gap-2">
+            <KeyRound className="size-5 text-[var(--accent)]" aria-hidden />
+            <h2 className="text-xl font-semibold tracking-tight text-[var(--ink)]">
+              {localHasPassword ? "修改密码" : "设置登录密码"}
+            </h2>
+          </div>
+          <p className="mt-2 text-sm text-[var(--ink-soft)]">
+            {localHasPassword
+              ? "修改成功后，其他设备的登录状态将立即失效，当前设备保持登录。"
+              : "当前账号尚未设置本地密码。设置后可使用邮箱密码登录，并可解绑第三方账号。"}
+          </p>
+
+          <div className="mt-6 grid gap-5">
+            {localHasPassword ? (
+              <div>
+                <label
+                  htmlFor="current-password"
+                  className="mb-2 block text-sm font-medium text-[var(--ink)]"
+                >
+                  当前密码
+                </label>
+                <input
+                  id="current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="请输入当前密码"
+                  className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface)]/60 px-4 py-3 text-sm text-[var(--ink)] outline-none transition placeholder:text-[var(--ink-soft)]/60 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
+                />
+              </div>
+            ) : null}
+
+            <div>
+              <label
+                htmlFor="new-password"
+                className="mb-2 block text-sm font-medium text-[var(--ink)]"
+              >
+                新密码
+              </label>
+              <input
+                id="new-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                maxLength={72}
+                required
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="至少 8 位"
+                className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface)]/60 px-4 py-3 text-sm text-[var(--ink)] outline-none transition placeholder:text-[var(--ink-soft)]/60 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="confirm-password"
+                className="mb-2 block text-sm font-medium text-[var(--ink)]"
+              >
+                确认新密码
+              </label>
+              <input
+                id="confirm-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                maxLength={72}
+                required
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="再次输入新密码"
+                className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface)]/60 px-4 py-3 text-sm text-[var(--ink)] outline-none transition placeholder:text-[var(--ink-soft)]/60 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
+              />
+            </div>
+          </div>
+
+          {passwordMessage ? (
+            <div
+              role={passwordMessage.type === "error" ? "alert" : "status"}
+              className={`mt-5 rounded-xl px-4 py-3 text-sm ${
+                passwordMessage.type === "success"
+                  ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border border-red-200 bg-red-50 text-red-700"
+              }`}
+            >
+              {passwordMessage.text}
+            </div>
+          ) : null}
+
+          <button
+            type="submit"
+            disabled={savingPassword}
+            className="mt-6 inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-6 py-3 text-sm font-semibold text-white shadow-lg transition hover:-translate-y-0.5 hover:bg-[var(--accent)] disabled:opacity-60"
+          >
+            {savingPassword ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <KeyRound className="size-4" />
+            )}
+            {localHasPassword ? "更新密码" : "设置密码"}
+          </button>
+        </form>
 
         {/* 头像上传提示 */}
         <div className="studio-card rounded-[1.8rem] p-6">

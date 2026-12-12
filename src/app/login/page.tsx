@@ -16,6 +16,7 @@ export const dynamic = "force-dynamic";
 type LoginPageProps = {
   searchParams?: Promise<{
     error?: string;
+    reset?: string;
   }>;
 };
 
@@ -28,6 +29,8 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const resolvedParams = searchParams ? await searchParams : undefined;
   const oauthError =
     typeof resolvedParams?.error === "string" ? resolvedParams.error : null;
+  const resetNotice =
+    resolvedParams?.reset === "1" ? "密码已重置，请使用新密码登录" : null;
 
   const [oauthProviders, featuredPage, turnstile, loginCoverConfig, appOrigin] = await Promise.all([
     getEnabledOAuthProviders(),
@@ -75,6 +78,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         mode="login"
         oauthProviders={oauthProviders}
         oauthError={oauthError}
+        resetNotice={resetNotice}
         turnstile={{
           isEnabled: turnstile.isEnabled,
           siteKey: turnstile.siteKey,
