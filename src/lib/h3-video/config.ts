@@ -49,6 +49,7 @@ export type ResolvedH3VideoConfig = {
   enabled: boolean;
   baseUrl: string;
   cardCode: string;
+  siteDailyLimit: number;
   dailyLimitPerUser: number;
   maxActivePerUser: number;
   r2: ResolvedR2Config | null;
@@ -171,6 +172,7 @@ async function resolveH3VideoConfigFromRow(
     enabled: row?.enabled ?? false,
     baseUrl: normalizeBaseUrl(row?.baseUrl),
     cardCode,
+    siteDailyLimit: Math.max(0, row?.siteDailyLimit ?? 0),
     dailyLimitPerUser: row?.dailyLimitPerUser ?? 0,
     maxActivePerUser: Math.max(1, row?.maxActivePerUser ?? 1),
     r2,
@@ -211,6 +213,7 @@ export async function getH3VideoAdminConfigDTO(): Promise<H3VideoAdminConfigDTO>
     baseUrl: resolved.baseUrl,
     hasCardCode: Boolean(resolved.cardCode),
     cardCodePreview: maskCardCode(resolved.cardCode),
+    siteDailyLimit: resolved.siteDailyLimit,
     dailyLimitPerUser: resolved.dailyLimitPerUser,
     maxActivePerUser: resolved.maxActivePerUser,
     r2Endpoint: (row?.r2Endpoint ?? "").trim(),
@@ -246,6 +249,7 @@ export async function saveH3VideoConfig(input: {
   baseUrl: string;
   cardCode?: string | null;
   clearCardCode?: boolean;
+  siteDailyLimit?: number;
   dailyLimitPerUser: number;
   maxActivePerUser: number;
   r2Endpoint: string;
@@ -297,6 +301,10 @@ export async function saveH3VideoConfig(input: {
     enabled: input.enabled,
     baseUrl: normalizedBaseUrl,
     cardCodeEncrypted,
+    siteDailyLimit: Math.max(
+      0,
+      Math.min(100_000, Math.floor(input.siteDailyLimit ?? existing?.siteDailyLimit ?? 0)),
+    ),
     dailyLimitPerUser: Math.max(0, Math.min(1000, Math.floor(input.dailyLimitPerUser))),
     maxActivePerUser: Math.max(1, Math.min(10, Math.floor(input.maxActivePerUser))),
     r2Endpoint: input.r2Endpoint.trim().replace(/\/+$/, ""),

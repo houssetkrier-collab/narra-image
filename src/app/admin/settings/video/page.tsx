@@ -7,6 +7,7 @@ import { AdminPageHeader } from "@/components/admin/ui/admin-page-header";
 import { db } from "@/lib/db";
 import { beijingDayStart } from "@/lib/generation/daily-image-quota";
 import { getH3VideoAdminConfigDTO } from "@/lib/h3-video/config";
+import { getTodaySiteDailyVideoUsed } from "@/lib/h3-video/quota";
 import { requireAdminRecord } from "@/lib/server/current-user";
 
 export const dynamic = "force-dynamic";
@@ -23,11 +24,12 @@ export default async function AdminVideoSettingsPage() {
   }
 
   const dayStart = beijingDayStart();
-  const [config, totalJobs, todayJobs, activeJobs, r2PersistedJobs, failedJobs] =
+  const [config, totalJobs, todayJobs, todaySiteDailyUsed, activeJobs, r2PersistedJobs, failedJobs] =
     await Promise.all([
       getH3VideoAdminConfigDTO(),
       db.h3VideoJob.count(),
       db.h3VideoJob.count({ where: { createdAt: { gte: dayStart } } }),
+      getTodaySiteDailyVideoUsed(),
       db.h3VideoJob.count({
         where: { status: { in: ["submitting", "pending", "running", "persisting"] } },
       }),
@@ -54,6 +56,7 @@ export default async function AdminVideoSettingsPage() {
             failedJobs,
             r2PersistedJobs,
             todayJobs,
+            todaySiteDailyUsed,
             totalJobs,
           }}
         />

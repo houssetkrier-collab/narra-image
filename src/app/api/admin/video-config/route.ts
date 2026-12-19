@@ -12,6 +12,7 @@ import {
 } from "@/lib/h3-video/config";
 import { testPromptAssistConnection } from "@/lib/h3-video/prompt-assist";
 import { H3_MAX_CUSTOM_SYSTEM_PROMPT_CHARS } from "@/lib/h3-video/prompt-assist-shared";
+import { getTodaySiteDailyVideoUsed } from "@/lib/h3-video/quota";
 import { testR2Connection } from "@/lib/h3-video/r2-storage";
 import { requireAdminRecord } from "@/lib/server/current-user";
 import { getErrorMessage, jsonError, jsonOk, parseJsonBody } from "@/lib/server/http";
@@ -36,6 +37,7 @@ const updateSchema = z.object({
   baseUrl: httpUrlSchema.default(DEFAULT_H3_BASE_URL),
   cardCode: z.string().trim().max(256).nullable().optional(),
   clearCardCode: z.boolean().optional(),
+  siteDailyLimit: z.number().int().min(0).max(100_000).optional(),
   dailyLimitPerUser: z.number().int().min(0).max(1000),
   maxActivePerUser: z.number().int().min(1).max(10),
   r2Endpoint: z.union([z.literal(""), httpUrlSchema]).default(""),
@@ -68,16 +70,18 @@ const testSchema = z.object({
 
 async function getVideoStats() {
   const dayStart = beijingDayStart();
-  const [totalJobs, todayJobs, activeJobs, r2PersistedJobs, failedJobs] = await Promise.all([
-    db.h3VideoJob.count(),
-    db.h3VideoJob.count({ where: { createdAt: { gte: dayStart } } }),
-    db.h3VideoJob.count({
-      where: { status: { in: ["submitting", "pending", "running", "persisting"] } },
-    }),
-    db.h3VideoJob.count({ where: { storageBackend: "r2" } }),
-    db.h3VideoJob.count({ where: { status: "failed" } }),
-  ]);
-  return { totalJobs, todayJobs, activeJobs, r2PersistedJobs, failedJobs };
+  const [totalJobs, todayJobs, todaySiteDailyUsed, activeJobs, r2PersistedJobs, failedJobs] =
+    await Promise.all([
+      db.h3VideoJob.count(),
+      db.h3VideoJob.count({ where: { createdAt: { gte: dayStart } } }),
+      getTodaySiteDailyVideoUsed(),
+      db.h3VideoJob.count({
+        where: { status: { in: ["submitting", "pending", "running", "persisting"] } },
+      }),
+      db.h3VideoJob.count({ where: { storageBackend: "r2" } }),
+      db.h3VideoJob.count({ where: { status: "failed" } }),
+    ]);
+  return { totalJobs, todayJobs, todaySiteDailyUsed, activeJobs, r2PersistedJobs, failedJobs };
 }
 
 export async function GET() {
@@ -113,6 +117,7 @@ export async function PATCH(request: Request) {
       baseUrl: body.baseUrl,
       cardCode: body.cardCode,
       clearCardCode: body.clearCardCode,
+      siteDailyLimit: body.siteDailyLimit,
       dailyLimitPerUser: body.dailyLimitPerUser,
       maxActivePerUser: body.maxActivePerUser,
       r2Endpoint: body.r2Endpoint,

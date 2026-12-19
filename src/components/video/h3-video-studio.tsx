@@ -445,6 +445,14 @@ export function H3VideoStudio({
       };
       if (!response.ok || !result.data) {
         setError(result.error || "提交视频任务失败，请稍后重试");
+        if (response.status === 429) {
+          void fetch("/api/video/jobs", { cache: "no-store" })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((payload: { data?: { quota?: VideoQuotaSummary } } | null) => {
+              if (payload?.data?.quota) setQuota(payload.data.quota);
+            })
+            .catch(() => {});
+        }
         return;
       }
 

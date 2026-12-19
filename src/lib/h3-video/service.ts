@@ -442,6 +442,7 @@ export async function submitH3VideoJob(input: {
   const clientRequestId = randomUUID();
   const { createdJob, quota } = await db.$transaction(async (tx) => {
     const nextQuota = await reserveVideoQuota(tx, input.userId, jobId, {
+      siteDailyLimit: config.siteDailyLimit,
       dailyLimitPerUser: config.dailyLimitPerUser,
       maxActivePerUser: config.maxActivePerUser,
     });

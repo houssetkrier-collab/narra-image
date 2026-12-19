@@ -246,6 +246,9 @@ export type VideoQuotaSummary = {
   dailyLimit: number;
   dailyUsed: number;
   dailyRemaining: number;
+  siteDailyLimit: number;
+  siteDailyUsed: number;
+  siteDailyRemaining: number | null;
   permanentRemaining: number;
   totalRemaining: number;
   activeCount: number;
@@ -257,6 +260,7 @@ export type H3VideoAdminConfigDTO = {
   baseUrl: string;
   hasCardCode: boolean;
   cardCodePreview: string;
+  siteDailyLimit: number;
   dailyLimitPerUser: number;
   maxActivePerUser: number;
   r2Endpoint: string;

@@ -11,27 +11,32 @@ const mockDb = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/db", () => ({ db: mockDb }));
 vi.mock("@/lib/h3-video/config", () => ({
-  getH3VideoConfig: vi.fn(async () => ({ dailyLimitPerUser: 0, maxActivePerUser: 1 })),
+  getH3VideoConfig: vi.fn(async () => ({ siteDailyLimit: 0, dailyLimitPerUser: 0, maxActivePerUser: 1 })),
 }));
 
 import { grantVideoQuota, reserveVideoQuota, VideoQuotaExceededError } from "@/lib/h3-video/quota";
 
 function makeTxMock(row: {
   dailyUsed: number;
+  siteDailyUsed?: number;
   permanentGranted: number;
   permanentUsed: number;
   activeCount: number;
 }) {
-  const queryCalls: Array<{ strings: TemplateStringsArray; values: unknown[] }> = [];
+  const queryCalls: Array<{ strings: TemplateStringsArray; values: unknown[]; sql: string }> = [];
   const createCalls: unknown[] = [];
 
   const tx = {
     $queryRaw: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      queryCalls.push({ strings, values });
-      if (queryCalls.length === 1) {
+      const sql = strings.join("?");
+      queryCalls.push({ strings, values, sql });
+      if (sql.includes("pg_advisory_xact_lock")) {
+        return [{ locked: 1 }];
+      }
+      if (sql.includes("FOR UPDATE")) {
         return [{ id: "user_1" }];
       }
-      return [row];
+      return [{ siteDailyUsed: 0, ...row }];
     }),
     videoQuotaReservation: {
       create: vi.fn(async (args: unknown) => {
@@ -111,6 +116,113 @@ describe("H3 video quota reservation", () => {
         new Date("2026-11-28T05:00:00.000Z"),
       ),
     ).rejects.toThrow(VideoQuotaExceededError);
+
+    expect(createCalls).toHaveLength(0);
+  });
+
+  it("serializes shared site daily pool with advisory lock before user lock (pure first-come-first-served when dailyLimitPerUser=0)", async () => {
+    const { tx, queryCalls, createCalls } = makeTxMock({
+      dailyUsed: 2,
+      siteDailyUsed: 18,
+      permanentGranted: 0,
+      permanentUsed: 0,
+      activeCount: 0,
+    });
+
+    const quota = await reserveVideoQuota(
+      tx,
+      "user_1",
+      "job_pool",
+      { siteDailyLimit: 20, dailyLimitPerUser: 0, maxActivePerUser: 2 },
+      new Date("2026-12-19T08:00:00.000Z"),
+    );
+
+    expect(queryCalls).toHaveLength(3);
+    expect(queryCalls[0].sql).toContain("pg_advisory_xact_lock");
+    expect(queryCalls[0].values).toContain("h3_video_site_daily:2026-12-19");
+    expect(queryCalls[1].sql).toContain("FOR UPDATE");
+    expect(quota.siteDailyLimit).toBe(20);
+    expect(quota.siteDailyUsed).toBe(19);
+    expect(quota.siteDailyRemaining).toBe(1);
+    expect(quota.dailyUsed).toBe(3);
+    expect(quota.dailyRemaining).toBe(1);
+    expect(quota.totalRemaining).toBe(1);
+    expect(createCalls).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ dailyCount: 1, permanentCount: 0, dateKey: "2026-12-19" }),
+      }),
+    ]);
+  });
+
+  it("enforces tighter of siteDailyLimit and dailyLimitPerUser, and rejects with site-exhausted error when pool is empty", async () => {
+    const { tx, createCalls } = makeTxMock({
+      dailyUsed: 0,
+      siteDailyUsed: 20,
+      permanentGranted: 0,
+      permanentUsed: 0,
+      activeCount: 0,
+    });
+
+    await expect(
+      reserveVideoQuota(
+        tx,
+        "user_1",
+        "job_empty",
+        { siteDailyLimit: 20, dailyLimitPerUser: 3, maxActivePerUser: 2 },
+        new Date("2026-12-19T08:00:00.000Z"),
+      ),
+    ).rejects.toThrow("今日全站免费视频额度（20 次）已抢完");
+
+    expect(createCalls).toHaveLength(0);
+  });
+
+  it("allows users with permanent quota to bypass an exhausted site daily pool without touching siteDailyUsed (Scheme A)", async () => {
+    const { tx, createCalls } = makeTxMock({
+      dailyUsed: 0,
+      siteDailyUsed: 20,
+      permanentGranted: 3,
+      permanentUsed: 1,
+      activeCount: 0,
+    });
+
+    const quota = await reserveVideoQuota(
+      tx,
+      "user_1",
+      "job_perm",
+      { siteDailyLimit: 20, dailyLimitPerUser: 2, maxActivePerUser: 2 },
+      new Date("2026-12-19T08:00:00.000Z"),
+    );
+
+    expect(quota.siteDailyUsed).toBe(20);
+    expect(quota.siteDailyRemaining).toBe(0);
+    expect(quota.dailyRemaining).toBe(0);
+    expect(quota.permanentRemaining).toBe(1);
+    expect(quota.totalRemaining).toBe(1);
+    expect(createCalls).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ dailyCount: 0, permanentCount: 1 }),
+      }),
+    ]);
+  });
+
+  it("rejects with personal daily limit error when site pool still has slots but user hit dailyLimitPerUser", async () => {
+    const { tx, createCalls } = makeTxMock({
+      dailyUsed: 2,
+      siteDailyUsed: 5,
+      permanentGranted: 0,
+      permanentUsed: 0,
+      activeCount: 0,
+    });
+
+    await expect(
+      reserveVideoQuota(
+        tx,
+        "user_1",
+        "job_personal_cap",
+        { siteDailyLimit: 20, dailyLimitPerUser: 2, maxActivePerUser: 2 },
+        new Date("2026-12-19T08:00:00.000Z"),
+      ),
+    ).rejects.toThrow("每人每日免费 2 次已用完");
 
     expect(createCalls).toHaveLength(0);
   });

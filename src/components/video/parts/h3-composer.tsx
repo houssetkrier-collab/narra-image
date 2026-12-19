@@ -152,13 +152,52 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
               </strong>{" "}
               次
               <span className="ml-1.5 text-[11px]">
-                （今日 {quota.dailyRemaining}/{quota.dailyLimit} · 永久 {quota.permanentRemaining}）
+                {quota.siteDailyLimit > 0
+                  ? quota.dailyLimit > 0
+                    ? `（今日可抢 ${quota.dailyRemaining} · 个人已用 ${quota.dailyUsed}/${quota.dailyLimit} · 永久 ${quota.permanentRemaining}）`
+                    : `（全站池可抢 ${quota.dailyRemaining} · 永久 ${quota.permanentRemaining}）`
+                  : `（今日 ${quota.dailyRemaining}/${quota.dailyLimit} · 永久 ${quota.permanentRemaining}）`}
               </span>
             </span>
             <span className="font-mono text-[11px]">
               并发 {quota.activeCount}/{quota.maxActive}
             </span>
           </div>
+          {quota.siteDailyLimit > 0 ? (
+            <div className="mt-2.5 rounded-xl border border-[var(--line)]/70 bg-[#faf6ef] px-2.5 py-2">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-medium text-[var(--ink-soft)]">
+                  今日全站免费池（先到先得）
+                </span>
+                {(quota.siteDailyRemaining ?? 0) > 0 ? (
+                  <span className="font-mono font-semibold text-emerald-700">
+                    余 {quota.siteDailyRemaining ?? 0} / {quota.siteDailyLimit}
+                  </span>
+                ) : (
+                  <span className="font-semibold text-rose-600">
+                    今日已抢完 · 次日 00:00 刷新
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#e8dccb]">
+                <div
+                  className={cn(
+                    "h-full rounded-full transition-all",
+                    (quota.siteDailyRemaining ?? 0) > 0 ? "bg-[var(--accent)]" : "bg-rose-400",
+                  )}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        0,
+                        Math.round(((quota.siteDailyRemaining ?? 0) / quota.siteDailyLimit) * 100),
+                      ),
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {/* 15 秒 + 30 秒四档精选网格 */}
@@ -493,7 +532,11 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
             {!configured
               ? "H3 卡密未配置"
               : quota.totalRemaining < 1
-                ? "视频次数不足（请联系管理员发放）"
+                ? quota.siteDailyLimit > 0 && (quota.siteDailyRemaining ?? 0) <= 0
+                  ? "今日全站视频额度已抢完（次日 00:00 刷新）"
+                  : quota.dailyLimit > 0
+                    ? "今日个人免费次数已用完（无剩余永久次数）"
+                    : "视频次数不足（请联系管理员发放）"
                 : quota.activeCount >= quota.maxActive
                   ? "已达并发上限，等待出片中…"
                   : `生成 ${selectedPreset.label}（消耗 1 次）`}

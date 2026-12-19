@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   generateH3VideoPrompt: vi.fn(),
   consumeH3PromptAssistQuota: vi.fn(),
   grantVideoQuota: vi.fn(),
+  getTodaySiteDailyVideoUsed: vi.fn(async () => 4),
 }));
 
 vi.mock("@/lib/server/current-user", () => ({
@@ -61,6 +62,7 @@ vi.mock("@/lib/h3-video/prompt-assist", async (importOriginal) => ({
 vi.mock("@/lib/h3-video/quota", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/h3-video/quota")>(),
   grantVideoQuota: mocks.grantVideoQuota,
+  getTodaySiteDailyVideoUsed: mocks.getTodaySiteDailyVideoUsed,
 }));
 vi.mock("@/lib/db", () => ({
   db: { h3VideoJob: { count: vi.fn(async () => 0) } },
@@ -79,6 +81,7 @@ const enabledConfig = {
   enabled: true,
   baseUrl: "https://h3.example.test",
   cardCode: "card-123",
+  siteDailyLimit: 20,
   dailyLimitPerUser: 1,
   maxActivePerUser: 1,
   r2: {
@@ -278,6 +281,55 @@ describe("H3 video API route hardening", () => {
     expect(overDeduct.status).toBe(400);
     await expect(overDeduct.json()).resolves.toMatchObject({
       error: expect.stringContaining("当前仅剩 2 次"),
+    });
+  });
+
+  it("saves siteDailyLimit via PATCH /api/admin/video-config and reports todaySiteDailyUsed on GET", async () => {
+    mocks.saveH3VideoConfig.mockResolvedValueOnce({
+      ...enabledConfig,
+      hasCardCode: true,
+      cardCodePreview: "card-1••••",
+      siteDailyLimit: 30,
+      r2Endpoint: "",
+      r2Bucket: "",
+      r2PublicBaseUrl: "",
+      r2AccessKeyId: "",
+      hasR2Secret: false,
+      r2Configured: true,
+      r2Source: "env",
+      promptAssistBaseUrl: "",
+      promptAssistModel: "",
+      hasPromptAssistApiKey: false,
+      promptAssistApiKeyPreview: "",
+      promptAssistSystemPrompt: "",
+      promptAssistConfigured: false,
+    });
+    const patched = await patchAdminVideoConfig(
+      new Request("https://app.example.test/api/admin/video-config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: true,
+          baseUrl: "https://h3.example.test",
+          siteDailyLimit: 30,
+          dailyLimitPerUser: 2,
+          maxActivePerUser: 1,
+        }),
+      }),
+    );
+    expect(patched.status).toBe(200);
+    expect(mocks.saveH3VideoConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ siteDailyLimit: 30, dailyLimitPerUser: 2 }),
+    );
+
+    mocks.getH3VideoAdminConfigDTO.mockResolvedValueOnce({ siteDailyLimit: 30 });
+    const fetched = await getAdminVideoConfig();
+    expect(fetched.status).toBe(200);
+    await expect(fetched.json()).resolves.toMatchObject({
+      data: {
+        config: { siteDailyLimit: 30 },
+        stats: { todaySiteDailyUsed: 4 },
+      },
     });
   });
 });

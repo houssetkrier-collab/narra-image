@@ -10,21 +10,44 @@ import { getH3VideoConfig } from "./config";
 const ACTIVE_STATUSES = ["submitting", "pending", "running", "persisting"] as const;
 
 export class VideoQuotaExceededError extends ApiRateLimitError {
-  constructor(dailyLimit: number) {
+  constructor(
+    dailyLimit: number,
+    options: { siteDailyLimit?: number; siteDailyRemaining?: number | null } = {},
+  ) {
+    const siteDailyLimit = Math.max(0, options.siteDailyLimit ?? 0);
+    const sitePoolExhausted =
+      siteDailyLimit > 0 && (options.siteDailyRemaining ?? 0) <= 0;
     super(
-      dailyLimit > 0
-        ? `视频次数不足（每日免费 ${dailyLimit} 次已用完且无剩余永久次数），请明日再试或联系管理员补充`
-        : "暂无可用视频次数，请联系管理员发放视频额度",
+      sitePoolExhausted
+        ? `今日全站免费视频额度（${siteDailyLimit} 次）已抢完，北京时间次日 00:00 刷新，或联系管理员补充永久次数`
+        : dailyLimit > 0
+          ? `视频次数不足（每人每日免费 ${dailyLimit} 次已用完且无剩余永久次数），请明日再试或联系管理员补充`
+          : "暂无可用视频次数，请联系管理员发放视频额度",
     );
   }
 }
 
 type QueryClient = Pick<Prisma.TransactionClient, "$queryRaw">;
 
+export async function getTodaySiteDailyVideoUsed(
+  tx: QueryClient = db,
+  now = new Date(),
+): Promise<number> {
+  const dateKey = buildCheckInDateKey(now);
+  const [row] = await tx.$queryRaw<Array<{ siteDailyUsed: number }>>`
+    SELECT
+      COALESCE(SUM("dailyCount"), 0)::int AS "siteDailyUsed"
+    FROM "VideoQuotaReservation"
+    WHERE "dateKey" = ${dateKey}
+      AND "releasedAt" IS NULL
+  `;
+  return Math.max(0, row?.siteDailyUsed ?? 0);
+}
+
 export async function readVideoQuota(
   tx: QueryClient,
   userId: string,
-  limits: { dailyLimitPerUser: number; maxActivePerUser: number },
+  limits: { siteDailyLimit?: number; dailyLimitPerUser: number; maxActivePerUser: number },
   now = new Date(),
   options: { excludeJobId?: string } = {},
 ): Promise<VideoQuotaSummary> {
@@ -33,6 +56,7 @@ export async function readVideoQuota(
   const [row] = await tx.$queryRaw<
     Array<{
       dailyUsed: number;
+      siteDailyUsed?: number;
       permanentGranted: number;
       permanentUsed: number;
       activeCount: number;
@@ -46,6 +70,12 @@ export async function readVideoQuota(
           AND "dateKey" = ${dateKey}
           AND "releasedAt" IS NULL
       ), 0)::int AS "dailyUsed",
+      COALESCE((
+        SELECT SUM("dailyCount")
+        FROM "VideoQuotaReservation"
+        WHERE "dateKey" = ${dateKey}
+          AND "releasedAt" IS NULL
+      ), 0)::int AS "siteDailyUsed",
       COALESCE((
         SELECT SUM(amount)
         FROM "VideoQuotaGrant"
@@ -66,9 +96,29 @@ export async function readVideoQuota(
       )::int AS "activeCount"
   `;
 
+  const siteDailyLimit = Math.max(0, limits.siteDailyLimit ?? 0);
+  const siteDailyUsed = Math.max(0, row?.siteDailyUsed ?? 0);
+  const siteDailyRemaining =
+    siteDailyLimit > 0 ? Math.max(0, siteDailyLimit - siteDailyUsed) : null;
+
   const dailyLimit = Math.max(0, limits.dailyLimitPerUser);
   const dailyUsed = Math.max(0, row?.dailyUsed ?? 0);
-  const dailyRemaining = Math.max(0, dailyLimit - dailyUsed);
+  const userDailyRemaining = dailyLimit > 0 ? Math.max(0, dailyLimit - dailyUsed) : null;
+
+  // Scheme A: siteDailyLimit > 0 enables a shared first-come-first-served free pool.
+  // If dailyLimitPerUser > 0 as well, it caps how much any single user can draw from the pool;
+  // if dailyLimitPerUser === 0 while siteDailyLimit > 0, users share the pool without a per-user cap.
+  let dailyRemaining: number;
+  if (siteDailyRemaining !== null && userDailyRemaining !== null) {
+    dailyRemaining = Math.min(siteDailyRemaining, userDailyRemaining);
+  } else if (siteDailyRemaining !== null) {
+    dailyRemaining = siteDailyRemaining;
+  } else if (userDailyRemaining !== null) {
+    dailyRemaining = userDailyRemaining;
+  } else {
+    dailyRemaining = 0;
+  }
+
   const permanentRemaining = Math.max(
     0,
     (row?.permanentGranted ?? 0) - (row?.permanentUsed ?? 0),
@@ -80,6 +130,9 @@ export async function readVideoQuota(
     dailyLimit,
     dailyUsed,
     dailyRemaining,
+    siteDailyLimit,
+    siteDailyUsed,
+    siteDailyRemaining,
     permanentRemaining,
     totalRemaining: dailyRemaining + permanentRemaining,
     activeCount,
@@ -93,6 +146,7 @@ export async function getVideoQuota(userId: string, now = new Date()): Promise<V
     db,
     userId,
     {
+      siteDailyLimit: cfg.siteDailyLimit,
       dailyLimitPerUser: cfg.dailyLimitPerUser,
       maxActivePerUser: cfg.maxActivePerUser,
     },
@@ -104,9 +158,19 @@ export async function reserveVideoQuota(
   tx: Prisma.TransactionClient,
   userId: string,
   jobId: string,
-  limits: { dailyLimitPerUser: number; maxActivePerUser: number },
+  limits: { siteDailyLimit?: number; dailyLimitPerUser: number; maxActivePerUser: number },
   now = new Date(),
 ): Promise<VideoQuotaSummary> {
+  const siteDailyLimit = Math.max(0, limits.siteDailyLimit ?? 0);
+  if (siteDailyLimit > 0) {
+    // Fixed lock order: site daily advisory lock BEFORE per-user row lock prevents deadlocks
+    // while serializing concurrent claims against the shared daily pool.
+    const lockKey = `h3_video_site_daily:${buildCheckInDateKey(now)}`;
+    await tx.$queryRaw`
+      SELECT 1 AS locked
+      FROM pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))
+    `;
+  }
   await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
   const quota = await readVideoQuota(tx, userId, limits, now, { excludeJobId: jobId });
 
@@ -123,7 +187,10 @@ export async function reserveVideoQuota(
   } else if (quota.permanentRemaining >= 1) {
     permanentCount = 1;
   } else {
-    throw new VideoQuotaExceededError(quota.dailyLimit);
+    throw new VideoQuotaExceededError(quota.dailyLimit, {
+      siteDailyLimit: quota.siteDailyLimit,
+      siteDailyRemaining: quota.siteDailyRemaining,
+    });
   }
 
   await tx.videoQuotaReservation.create({
@@ -141,6 +208,11 @@ export async function reserveVideoQuota(
     ...quota,
     dailyUsed: quota.dailyUsed + dailyCount,
     dailyRemaining: Math.max(0, quota.dailyRemaining - dailyCount),
+    siteDailyUsed: quota.siteDailyUsed + dailyCount,
+    siteDailyRemaining:
+      quota.siteDailyRemaining !== null
+        ? Math.max(0, quota.siteDailyRemaining - dailyCount)
+        : null,
     permanentRemaining: Math.max(0, quota.permanentRemaining - permanentCount),
     totalRemaining: Math.max(0, quota.totalRemaining - 1),
     activeCount: quota.activeCount + 1,

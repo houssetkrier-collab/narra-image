@@ -1221,6 +1221,7 @@ model H3VideoConfig {
   enabled                    Boolean  @default(false)
   baseUrl                    String   @default("https://h3.example.invalid")
   cardCodeEncrypted          String?
+  siteDailyLimit             Int      @default(0)
   dailyLimitPerUser          Int      @default(0)
   maxActivePerUser           Int      @default(1)
   r2Endpoint                 String   @default("")
@@ -1262,6 +1263,7 @@ model VideoQuotaReservation {
 
   @@index([userId, dateKey])
   @@index([userId, releasedAt])
+  @@index([dateKey, releasedAt])
 }
 
 model H3VideoJob {

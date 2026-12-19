@@ -26,6 +26,7 @@ import { useAdminToast } from "./hooks/use-admin-toast";
 type VideoStats = {
   totalJobs: number;
   todayJobs: number;
+  todaySiteDailyUsed: number;
   activeJobs: number;
   r2PersistedJobs: number;
   failedJobs: number;
@@ -49,6 +50,9 @@ export function H3VideoConfigForm({
   const [cardCode, setCardCode] = useState("");
   const [hasCardCode, setHasCardCode] = useState(initialConfig.hasCardCode);
   const [cardCodePreview, setCardCodePreview] = useState(initialConfig.cardCodePreview);
+  const [siteDailyLimit, setSiteDailyLimit] = useState(
+    String(initialConfig.siteDailyLimit),
+  );
   const [dailyLimitPerUser, setDailyLimitPerUser] = useState(
     String(initialConfig.dailyLimitPerUser),
   );
@@ -113,8 +117,9 @@ export function H3VideoConfigForm({
           baseUrl: baseUrl.trim() || "https://h3.example.invalid",
           cardCode: cardCode.trim() ? cardCode.trim() : null,
           clearCardCode: overrides?.clearCardCode ?? false,
-          dailyLimitPerUser: Math.max(0, Number(dailyLimitPerUser) || 0),
-          maxActivePerUser: Math.max(1, Number(maxActivePerUser) || 1),
+          siteDailyLimit: Math.max(0, Math.min(100_000, Math.floor(Number(siteDailyLimit) || 0))),
+          dailyLimitPerUser: Math.max(0, Math.min(1000, Math.floor(Number(dailyLimitPerUser) || 0))),
+          maxActivePerUser: Math.max(1, Math.min(10, Math.floor(Number(maxActivePerUser) || 1))),
           r2Endpoint: r2Endpoint.trim(),
           r2Bucket: r2Bucket.trim(),
           r2PublicBaseUrl: r2PublicBaseUrl.trim(),
@@ -146,6 +151,7 @@ export function H3VideoConfigForm({
       setCardCode("");
       setHasCardCode(next.hasCardCode);
       setCardCodePreview(next.cardCodePreview);
+      setSiteDailyLimit(String(next.siteDailyLimit));
       setDailyLimitPerUser(String(next.dailyLimitPerUser));
       setMaxActivePerUser(String(next.maxActivePerUser));
       setR2Endpoint(next.r2Endpoint);
@@ -322,6 +328,11 @@ export function H3VideoConfigForm({
           <div className="mt-1 font-mono text-xl font-semibold text-[var(--ink)]">
             {initialStats.todayJobs}
           </div>
+          {Number(siteDailyLimit) > 0 ? (
+            <div className="mt-0.5 font-mono text-[11px] text-[var(--accent)]">
+              公共池 {initialStats.todaySiteDailyUsed} / {Math.floor(Number(siteDailyLimit))}
+            </div>
+          ) : null}
         </div>
         <div className="studio-card rounded-2xl p-4">
           <div className="text-xs text-[var(--ink-soft)]">排队 / 出片中</div>
@@ -481,40 +492,66 @@ export function H3VideoConfigForm({
               </div>
             </div>
 
-            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div className="mt-5 grid gap-4">
               <label className="grid gap-1.5">
-                <span className="text-xs font-semibold text-[var(--ink-soft)]">
-                  每人每日免费视频次数
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--ink-soft)]">
+                    全站每日共享免费池（先到先得）
+                  </span>
+                  {Number(siteDailyLimit) > 0 ? (
+                    <span className="rounded-full bg-[#fff3e8] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent)]">
+                      今日已领 {initialStats.todaySiteDailyUsed} / {Math.floor(Number(siteDailyLimit))}
+                    </span>
+                  ) : null}
+                </div>
                 <input
                   type="number"
                   min={0}
-                  max={1000}
-                  value={dailyLimitPerUser}
-                  onChange={(e) => setDailyLimitPerUser(e.target.value)}
+                  max={100000}
+                  value={siteDailyLimit}
+                  onChange={(e) => setSiteDailyLimit(e.target.value)}
                   className="rounded-xl border border-[var(--line)] bg-white px-3.5 py-2.5 font-mono text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                 />
                 <span className="text-[11px] text-[var(--ink-soft)]">
-                  设为 0 表示仅消耗管理员单独发放的永久视频次数（最防刷）
+                  设为 0 表示不启用全站共享池；&gt;0 时全站用户每天按北京时间 00:00 刷新先到先得，失败/取消自动回池；抢完后有永久次数的用户仍可走专属通道
                 </span>
               </label>
 
-              <label className="grid gap-1.5">
-                <span className="text-xs font-semibold text-[var(--ink-soft)]">
-                  单用户最大同时进行任务数
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={maxActivePerUser}
-                  onChange={(e) => setMaxActivePerUser(e.target.value)}
-                  className="rounded-xl border border-[var(--line)] bg-white px-3.5 py-2.5 font-mono text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]"
-                />
-                <span className="text-[11px] text-[var(--ink-soft)]">
-                  推荐设为 1–2，避免单人占满 H3 卡密并发上限
-                </span>
-              </label>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="grid gap-1.5">
+                  <span className="text-xs font-semibold text-[var(--ink-soft)]">
+                    每人每日免费视频上限
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000}
+                    value={dailyLimitPerUser}
+                    onChange={(e) => setDailyLimitPerUser(e.target.value)}
+                    className="rounded-xl border border-[var(--line)] bg-white px-3.5 py-2.5 font-mono text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <span className="text-[11px] text-[var(--ink-soft)]">
+                    开启全站池时设为 0 表示不限单人（纯拼手速），设为正整数可防单人刷光全站池；关闭全站池时设为 0 表示仅永久次数可用
+                  </span>
+                </label>
+
+                <label className="grid gap-1.5">
+                  <span className="text-xs font-semibold text-[var(--ink-soft)]">
+                    单用户最大同时进行任务数
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={maxActivePerUser}
+                    onChange={(e) => setMaxActivePerUser(e.target.value)}
+                    className="rounded-xl border border-[var(--line)] bg-white px-3.5 py-2.5 font-mono text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <span className="text-[11px] text-[var(--ink-soft)]">
+                    推荐设为 1–2，避免单人占满 H3 卡密并发上限
+                  </span>
+                </label>
+              </div>
             </div>
 
             <p className="mt-4 rounded-xl border border-[var(--line)]/70 bg-[#faf6ef] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-soft)]">

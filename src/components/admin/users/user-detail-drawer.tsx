@@ -500,7 +500,12 @@ function VideoQuotaGrantForm({ userId, initialQuota }: { userId: string; initial
     >
       <h3 className="text-sm font-semibold text-[var(--ink)]">H3 视频额度（独立配额）</h3>
       <p className="text-xs text-[var(--ink-soft)]">
-        今日免费剩余 {quota.dailyRemaining}/{quota.dailyLimit} 次 · 永久剩余 {quota.permanentRemaining} 次 · 进行中 {quota.activeCount}/{quota.maxActive}
+        {quota.siteDailyLimit > 0
+          ? quota.dailyLimit > 0
+            ? `今日可抢 ${quota.dailyRemaining} 次（个人 ${quota.dailyUsed}/${quota.dailyLimit} · 全站余 ${quota.siteDailyRemaining ?? 0}/${quota.siteDailyLimit}）`
+            : `全站免费池余 ${quota.siteDailyRemaining ?? 0}/${quota.siteDailyLimit} 次`
+          : `今日免费剩余 ${quota.dailyRemaining}/${quota.dailyLimit} 次`}{" "}
+        · 永久剩余 {quota.permanentRemaining} 次 · 进行中 {quota.activeCount}/{quota.maxActive}
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <input
