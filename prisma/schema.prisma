@@ -1268,7 +1268,7 @@ model H3VideoJob {
   id                String    @id @default(cuid())
   userId            String
   clientRequestId   String    @unique
-  h3JobId           Int?
+  h3JobId           String?
   modeKind          String
   modeName          String
   modeLabel         String    @default("")

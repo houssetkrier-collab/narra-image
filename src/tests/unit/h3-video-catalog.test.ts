@@ -6,6 +6,7 @@ import {
   formatPromptAssetTag,
   getPresetByName,
   H3_DEFAULT_PRESETS,
+  resolveEquivalentPreset,
   type H3PresetInfo,
 } from "@/lib/h3-video/catalog";
 
@@ -175,5 +176,47 @@ describe("H3 video catalog (15s + 30s) & payload builder", () => {
     expect(formatPromptAssetTag({ family: "recipe" }, "image", 1)).toBe("@图片1");
     expect(formatPromptAssetTag({ family: "recipe" }, "video", 2)).toBe("@视频2");
     expect(formatPromptAssetTag({ family: "recipe" }, "audio", 1)).toBe("@音频1");
+  });
+
+  it("enforces upscale height allowlist, rejects NaN dimensions, and maps alias presets", () => {
+    const upscalePreset: H3PresetInfo = {
+      name: "upscale",
+      label: "超分",
+      family: "upscale",
+      group: "tools",
+      inputKind: "video",
+      maxImages: 0,
+      maxRefVideos: 0,
+      maxRefAudios: 0,
+      defaultSeconds: 8,
+      durations: [],
+      heights: [480, 720, 1080],
+      available: true,
+      description: "",
+    };
+    expect(() =>
+      buildH3CreateJobPayload({ modeName: "upscale", video: "vid_123.mp4", height: 600 }, upscalePreset),
+    ).toThrow("480 / 720 / 1080");
+
+    const directPreset: H3PresetInfo = {
+      name: "reference",
+      label: "直出",
+      family: "direct",
+      group: "basic",
+      inputKind: "text",
+      maxImages: 2,
+      maxRefVideos: 0,
+      maxRefAudios: 0,
+      defaultSeconds: 8,
+      durations: [8],
+      available: true,
+      description: "",
+    };
+    expect(() =>
+      buildH3CreateJobPayload({ modeName: "reference", prompt: "雨夜霓虹", width: Number.NaN, height: 768 }, directPreset),
+    ).toThrow("画幅宽高");
+
+    expect(resolveEquivalentPreset(H3_DEFAULT_PRESETS, "easy_15")?.name).toBe("standard");
+    expect(resolveEquivalentPreset(H3_DEFAULT_PRESETS, "dmad_30_portrait")?.name).toBe("plus_30_portrait");
   });
 });

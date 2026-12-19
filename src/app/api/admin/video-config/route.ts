@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { db } from "@/lib/db";
 import { beijingDayStart } from "@/lib/generation/daily-image-quota";
+import { filterAllowedH3Presets } from "@/lib/h3-video/catalog";
 import { clearH3PresetCache, fetchH3Presets, H3ApiError } from "@/lib/h3-video/client";
 import {
   DEFAULT_H3_BASE_URL,
@@ -17,23 +18,34 @@ import { getErrorMessage, jsonError, jsonOk, parseJsonBody } from "@/lib/server/
 
 export const dynamic = "force-dynamic";
 
+function resolveAdminAuthStatus(error: unknown): 401 | 403 | null {
+  const message = getErrorMessage(error);
+  if (message.includes("请先登录") || message.includes("未登录")) return 401;
+  if (message.includes("没有管理员权限")) return 403;
+  return null;
+}
+
+const httpUrlSchema = z
+  .string()
+  .trim()
+  .url("请输入合法的 HTTP/HTTPS 地址")
+  .refine((val) => /^https?:\/\//i.test(val), "仅支持 http:// 或 https:// 协议");
+
 const updateSchema = z.object({
   enabled: z.boolean(),
-  baseUrl: z.string().trim().url("请输入合法的 H3 服务地址").default(DEFAULT_H3_BASE_URL),
+  baseUrl: httpUrlSchema.default(DEFAULT_H3_BASE_URL),
   cardCode: z.string().trim().max(256).nullable().optional(),
   clearCardCode: z.boolean().optional(),
   dailyLimitPerUser: z.number().int().min(0).max(1000),
   maxActivePerUser: z.number().int().min(1).max(10),
-  r2Endpoint: z.union([z.literal(""), z.string().trim().url("请输入合法的 R2 Endpoint")]).default(""),
+  r2Endpoint: z.union([z.literal(""), httpUrlSchema]).default(""),
   r2Bucket: z.string().trim().max(128).default(""),
-  r2PublicBaseUrl: z.union([z.literal(""), z.string().trim().url("请输入合法的 R2 公开域名")]).default(""),
+  r2PublicBaseUrl: z.union([z.literal(""), httpUrlSchema]).default(""),
   r2AccessKeyId: z.string().trim().max(256).default(""),
   r2SecretAccessKey: z.string().trim().max(512).nullable().optional(),
   clearR2Secret: z.boolean().optional(),
   promptAssistEnabled: z.boolean().optional(),
-  promptAssistBaseUrl: z
-    .union([z.literal(""), z.string().trim().url("请输入合法的 AI 提示词 API 地址")])
-    .optional(),
+  promptAssistBaseUrl: z.union([z.literal(""), httpUrlSchema]).optional(),
   promptAssistModel: z.string().trim().max(128).optional(),
   promptAssistApiKey: z.string().trim().max(512).nullable().optional(),
   clearPromptAssistApiKey: z.boolean().optional(),
@@ -71,19 +83,30 @@ async function getVideoStats() {
 export async function GET() {
   try {
     await requireAdminRecord();
+  } catch (error) {
+    return jsonError(getErrorMessage(error), resolveAdminAuthStatus(error) ?? 403);
+  }
+
+  try {
     const [config, stats] = await Promise.all([
       getH3VideoAdminConfigDTO(),
       getVideoStats(),
     ]);
     return jsonOk({ config, stats });
   } catch (error) {
-    return jsonError(getErrorMessage(error), 403);
+    return jsonError(getErrorMessage(error), 500);
   }
 }
 
 export async function PATCH(request: Request) {
+  let admin: Awaited<ReturnType<typeof requireAdminRecord>>;
   try {
-    const admin = await requireAdminRecord();
+    admin = await requireAdminRecord();
+  } catch (error) {
+    return jsonError(getErrorMessage(error), resolveAdminAuthStatus(error) ?? 403);
+  }
+
+  try {
     const body = updateSchema.parse(await parseJsonBody(request));
     const config = await saveH3VideoConfig({
       enabled: body.enabled,
@@ -116,20 +139,32 @@ export async function PATCH(request: Request) {
 export async function POST(request: Request) {
   try {
     await requireAdminRecord();
+  } catch (error) {
+    return jsonError(getErrorMessage(error), resolveAdminAuthStatus(error) ?? 403);
+  }
+
+  try {
     const body = testSchema.parse(await parseJsonBody(request));
-    const current = await getH3VideoConfig();
+    const current = await getH3VideoConfig({ bypassCache: true });
 
     if (body.action === "test_h3") {
       const baseUrl = (body.baseUrl?.trim() || current.baseUrl).replace(/\/+$/, "").replace(/\/(?:api\/v1|v1)$/i, "");
+      if (!/^https?:\/\//i.test(baseUrl)) {
+        return jsonError("请输入合法的 HTTP/HTTPS H3 服务地址", 400);
+      }
       const cardCode = body.cardCode?.trim() || current.cardCode;
       if (!cardCode) {
         return jsonError("请先填写 H3 卡密再测试连通性", 400);
       }
       const { presets } = await fetchH3Presets(baseUrl, cardCode, { bypassCache: true });
       const availableCount = presets.filter((item) => item.available).length;
+      const allowedPresets = filterAllowedH3Presets(presets);
+      const allowedAvailableCount = allowedPresets.filter((item) => item.available).length;
       return jsonOk({
         availableCount,
         presetCount: presets.length,
+        allowedAvailableCount,
+        allowedPresetCount: allowedPresets.length,
         presets: presets.map((p) => ({
           available: p.available,
           family: p.family,
@@ -142,9 +177,16 @@ export async function POST(request: Request) {
     if (body.action === "test_prompt_assist") {
       const apiBaseUrl = (body.promptAssistBaseUrl?.trim() || current.promptAssist?.baseUrl || "").replace(/\/+$/, "");
       const model = body.promptAssistModel?.trim() || current.promptAssist?.model || "";
-      const apiKey = body.promptAssistApiKey?.trim() || current.promptAssist?.apiKey || "";
+      const apiKey =
+        body.promptAssistApiKey?.trim() ||
+        current.promptAssist?.apiKey ||
+        current.dbPromptAssistApiKey ||
+        "";
       if (!apiBaseUrl || !model || !apiKey) {
         return jsonError("请完整填写 AI 提示词 API Base URL、Model 与 API Key", 400);
+      }
+      if (!/^https?:\/\//i.test(apiBaseUrl)) {
+        return jsonError("请输入合法的 HTTP/HTTPS AI 提示词 API 地址", 400);
       }
       const tested = await testPromptAssistConnection({
         baseUrl: apiBaseUrl,
@@ -154,14 +196,31 @@ export async function POST(request: Request) {
       return jsonOk(tested);
     }
 
-    const endpoint = (body.r2Endpoint?.trim() || current.r2?.endpoint || "").replace(/\/+$/, "");
-    const bucket = body.r2Bucket?.trim() || current.r2?.bucket || "";
-    const accessKeyId = body.r2AccessKeyId?.trim() || current.r2?.accessKeyId || "";
-    const secretAccessKey = body.r2SecretAccessKey?.trim() || current.r2?.secretAccessKey || "";
-    const publicBaseUrl = (body.r2PublicBaseUrl?.trim() || current.r2?.publicBaseUrl || "").replace(/\/+$/, "");
+    const overrideEndpoint = body.r2Endpoint?.trim().replace(/\/+$/, "") || "";
+    const overrideBucket = body.r2Bucket?.trim() || "";
+    const overrideAccessKeyId = body.r2AccessKeyId?.trim() || "";
+    const overrideSecret = body.r2SecretAccessKey?.trim() || "";
+    const overridePublicBaseUrl = body.r2PublicBaseUrl?.trim().replace(/\/+$/, "") || "";
+
+    // Never reuse global env S3 credentials when admin is testing a custom DB R2 endpoint/key.
+    const canFallbackToEnv =
+      current.r2?.source === "env" && !overrideEndpoint && !overrideBucket && !overrideAccessKeyId;
+    const savedR2 = current.r2?.source === "db" || canFallbackToEnv ? current.r2 : null;
+    const endpoint = overrideEndpoint || savedR2?.endpoint || "";
+    const bucket = overrideBucket || savedR2?.bucket || "";
+    const accessKeyId = overrideAccessKeyId || savedR2?.accessKeyId || "";
+    const secretAccessKey =
+      overrideSecret ||
+      current.dbR2SecretAccessKey ||
+      (canFallbackToEnv ? savedR2?.secretAccessKey : "") ||
+      "";
+    const publicBaseUrl = overridePublicBaseUrl || savedR2?.publicBaseUrl || "";
 
     if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
       return jsonError("请完整填写 R2 Endpoint、Bucket、Access Key ID 与 Secret Access Key", 400);
+    }
+    if (!/^https?:\/\//i.test(endpoint)) {
+      return jsonError("请输入合法的 HTTP/HTTPS R2 Endpoint", 400);
     }
 
     await testR2Connection({

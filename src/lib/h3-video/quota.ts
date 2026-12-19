@@ -164,12 +164,34 @@ export async function grantVideoQuota(input: {
   amount: number;
   requestId: string;
   note?: string | null;
-}): Promise<{ status: "ok" | "missing" | "conflict"; quota?: VideoQuotaSummary }> {
+}): Promise<{ status: "ok" | "missing" | "conflict" | "insufficient"; quota?: VideoQuotaSummary; remaining?: number }> {
   const result = await db.$transaction(async (tx) => {
     const [user] = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "User" WHERE id = ${input.userId} FOR UPDATE
     `;
-    if (!user) return "missing" as const;
+    if (!user) return { status: "missing" as const };
+
+    const existing = await tx.videoQuotaGrant.findUnique({ where: { id: input.requestId } });
+    if (existing) {
+      return existing.userId === input.userId &&
+        existing.adminId === input.adminId &&
+        existing.amount === input.amount
+        ? { status: "ok" as const }
+        : { status: "conflict" as const };
+    }
+
+    if (input.amount < 0) {
+      const current = await readVideoQuota(tx, input.userId, {
+        dailyLimitPerUser: 0,
+        maxActivePerUser: 1,
+      });
+      if (Math.abs(input.amount) > current.permanentRemaining) {
+        return {
+          status: "insufficient" as const,
+          remaining: current.permanentRemaining,
+        };
+      }
+    }
 
     const created = await tx.videoQuotaGrant.createMany({
       data: {
@@ -181,17 +203,17 @@ export async function grantVideoQuota(input: {
       },
       skipDuplicates: true,
     });
-    if (created.count === 1) return "ok" as const;
+    if (created.count === 1) return { status: "ok" as const };
 
-    const existing = await tx.videoQuotaGrant.findUnique({ where: { id: input.requestId } });
-    return existing?.userId === input.userId &&
-      existing.adminId === input.adminId &&
-      existing.amount === input.amount
-      ? ("ok" as const)
-      : ("conflict" as const);
+    const raced = await tx.videoQuotaGrant.findUnique({ where: { id: input.requestId } });
+    return raced?.userId === input.userId &&
+      raced.adminId === input.adminId &&
+      raced.amount === input.amount
+      ? { status: "ok" as const }
+      : { status: "conflict" as const };
   });
 
-  if (result !== "ok") return { status: result };
+  if (result.status !== "ok") return result;
   return { status: "ok", quota: await getVideoQuota(input.userId) };
 }
 

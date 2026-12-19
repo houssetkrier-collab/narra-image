@@ -464,7 +464,11 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
         <div className="mb-3 flex items-center justify-between rounded-xl border border-[var(--line)]/70 bg-white/65 px-3 py-2 text-xs">
           <span className="text-[var(--ink-soft)]">出片规格</span>
           <span className="font-mono font-semibold text-[var(--ink)]">
-            {selectedPreset.defaultSeconds} 秒 · {selectedPreset.width}×{selectedPreset.height}
+            {selectedPreset.defaultSeconds} 秒
+            {(selectedPreset.width ?? selectedPreset.canvasWidth) &&
+            (selectedPreset.height ?? selectedPreset.canvasHeight)
+              ? ` · ${selectedPreset.width ?? selectedPreset.canvasWidth}×${selectedPreset.height ?? selectedPreset.canvasHeight}`
+              : ""}
           </span>
         </div>
 

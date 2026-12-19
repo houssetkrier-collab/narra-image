@@ -52,8 +52,10 @@ export type ResolvedH3VideoConfig = {
   dailyLimitPerUser: number;
   maxActivePerUser: number;
   r2: ResolvedR2Config | null;
+  dbR2SecretAccessKey?: string;
   promptAssistEnabled: boolean;
   promptAssist: ResolvedPromptAssistConfig | null;
+  dbPromptAssistApiKey?: string;
   updatedAt: Date | null;
 };
 
@@ -76,7 +78,7 @@ async function resolveR2Config(row: {
   r2PublicBaseUrl: string;
   r2AccessKeyId: string;
   r2SecretAccessKeyEncrypted: string | null;
-} | null): Promise<ResolvedR2Config | null> {
+} | null): Promise<{ r2: ResolvedR2Config | null; dbSecret: string }> {
   const env = getEnv();
   const dbEndpoint = (row?.r2Endpoint ?? "").trim().replace(/\/+$/, "");
   const dbBucket = (row?.r2Bucket ?? "").trim();
@@ -93,12 +95,15 @@ async function resolveR2Config(row: {
 
   if (dbEndpoint && dbBucket && dbAccessKeyId && dbSecret) {
     return {
-      endpoint: dbEndpoint,
-      bucket: dbBucket,
-      publicBaseUrl: dbPublicBaseUrl,
-      accessKeyId: dbAccessKeyId,
-      secretAccessKey: dbSecret,
-      source: "db",
+      r2: {
+        endpoint: dbEndpoint,
+        bucket: dbBucket,
+        publicBaseUrl: dbPublicBaseUrl,
+        accessKeyId: dbAccessKeyId,
+        secretAccessKey: dbSecret,
+        source: "db",
+      },
+      dbSecret,
     };
   }
 
@@ -109,16 +114,19 @@ async function resolveR2Config(row: {
   const envPublicBaseUrl = env.S3_PUBLIC_BASE_URL.trim().replace(/\/+$/, "");
   if (envEndpoint && envBucket && envAccessKeyId && envSecret) {
     return {
-      endpoint: envEndpoint,
-      bucket: envBucket,
-      publicBaseUrl: envPublicBaseUrl,
-      accessKeyId: envAccessKeyId,
-      secretAccessKey: envSecret,
-      source: "env",
+      r2: {
+        endpoint: envEndpoint,
+        bucket: envBucket,
+        publicBaseUrl: envPublicBaseUrl,
+        accessKeyId: envAccessKeyId,
+        secretAccessKey: envSecret,
+        source: "env",
+      },
+      dbSecret,
     };
   }
 
-  return null;
+  return { r2: null, dbSecret };
 }
 
 async function resolveH3VideoConfigFromRow(
@@ -133,7 +141,7 @@ async function resolveH3VideoConfigFromRow(
       cardCode = "";
     }
   }
-  const r2 = await resolveR2Config(row);
+  const { r2, dbSecret: dbR2SecretAccessKey } = await resolveR2Config(row);
 
   let promptAssistApiKey = "";
   if (row?.promptAssistApiKeyEncrypted) {
@@ -166,8 +174,10 @@ async function resolveH3VideoConfigFromRow(
     dailyLimitPerUser: row?.dailyLimitPerUser ?? 0,
     maxActivePerUser: Math.max(1, row?.maxActivePerUser ?? 1),
     r2,
+    dbR2SecretAccessKey,
     promptAssistEnabled: row?.promptAssistEnabled ?? false,
     promptAssist,
+    dbPromptAssistApiKey: promptAssistApiKey,
     updatedAt: row?.updatedAt ?? null,
   };
 }
@@ -207,14 +217,14 @@ export async function getH3VideoAdminConfigDTO(): Promise<H3VideoAdminConfigDTO>
     r2Bucket: (row?.r2Bucket ?? "").trim(),
     r2PublicBaseUrl: (row?.r2PublicBaseUrl ?? "").trim(),
     r2AccessKeyId: (row?.r2AccessKeyId ?? "").trim(),
-    hasR2Secret: Boolean(row?.r2SecretAccessKeyEncrypted),
+    hasR2Secret: Boolean(resolved.dbR2SecretAccessKey),
     r2Configured: Boolean(resolved.r2),
     r2Source: resolved.r2?.source ?? "none",
     promptAssistEnabled: resolved.promptAssistEnabled,
     promptAssistBaseUrl: (row?.promptAssistBaseUrl ?? "").trim(),
     promptAssistModel: (row?.promptAssistModel ?? "").trim(),
-    hasPromptAssistApiKey: Boolean(resolved.promptAssist?.apiKey || row?.promptAssistApiKeyEncrypted),
-    promptAssistApiKeyPreview: maskCardCode(resolved.promptAssist?.apiKey ?? ""),
+    hasPromptAssistApiKey: Boolean(resolved.dbPromptAssistApiKey),
+    promptAssistApiKeyPreview: maskCardCode(resolved.dbPromptAssistApiKey ?? ""),
     promptAssistSystemPrompt: (row?.promptAssistSystemPrompt ?? "").trim(),
     promptAssistConfigured: Boolean(resolved.promptAssist),
     updatedAt: resolved.updatedAt?.toISOString() ?? null,

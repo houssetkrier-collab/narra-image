@@ -16,8 +16,16 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  let admin: Awaited<ReturnType<typeof requireAdminRecord>>;
   try {
-    const admin = await requireAdminRecord();
+    admin = await requireAdminRecord();
+  } catch (error) {
+    const message = getErrorMessage(error);
+    const status = message.includes("请先登录") || message.includes("未登录") ? 401 : 403;
+    return jsonError(message, status);
+  }
+
+  try {
     const { id } = await context.params;
     const { requestId, amount, note } = grantSchema.parse(await parseJsonBody(request));
     const result = await grantVideoQuota({
@@ -29,6 +37,12 @@ export async function POST(
     });
     if (result.status === "missing") return jsonError("用户不存在", 404);
     if (result.status === "conflict") return jsonError("发放请求与原记录不一致", 409);
+    if (result.status === "insufficient") {
+      return jsonError(
+        `扣减次数超过该用户当前剩余永久视频额度（当前仅剩 ${result.remaining ?? 0} 次）`,
+        400,
+      );
+    }
     return jsonOk(result.quota);
   } catch (error) {
     return jsonError(getErrorMessage(error), 400);

@@ -167,6 +167,10 @@ export function H3VideoConfigForm({
 
       toast.success("H3 视频配置已保存", next.enabled ? "视频功能已对前台开放" : "当前仅管理员可见");
       startTransition(() => router.refresh());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "网络异常，保存 H3 视频配置失败";
+      setError(msg);
+      toast.error("保存失败", msg);
     } finally {
       setSaving(false);
     }
@@ -190,6 +194,8 @@ export function H3VideoConfigForm({
         data?: {
           availableCount: number;
           presetCount: number;
+          allowedAvailableCount?: number;
+          allowedPresetCount?: number;
           presets: Array<{ name: string; label: string; family: string; available: boolean }>;
         };
         error?: string;
@@ -201,10 +207,19 @@ export function H3VideoConfigForm({
         return;
       }
       setH3TestPresets(result.data.presets);
+      const allowedSummary =
+        typeof result.data.allowedAvailableCount === "number" &&
+        typeof result.data.allowedPresetCount === "number"
+          ? `（前台 15s/30s 开放档位 ${result.data.allowedAvailableCount}/${result.data.allowedPresetCount} 可用）`
+          : "";
       toast.success(
         "H3 通道连通成功",
-        `已拉取 ${result.data.availableCount}/${result.data.presetCount} 个可用档位与模板`,
+        `已拉取 ${result.data.availableCount}/${result.data.presetCount} 个上游档位${allowedSummary}`,
       );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "网络异常，H3 连通性测试失败";
+      setError(msg);
+      toast.error("H3 连通测试失败", msg);
     } finally {
       setTestingH3(false);
     }
@@ -240,6 +255,10 @@ export function H3VideoConfigForm({
       const msg = `Cloudflare R2 存储桶「${result.data.bucket}」连通成功`;
       setR2TestMessage(msg);
       toast.success("R2 连通成功", msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "网络异常，R2 连通性测试失败";
+      setError(msg);
+      toast.error("R2 测试失败", msg);
     } finally {
       setTestingR2(false);
     }
@@ -273,6 +292,10 @@ export function H3VideoConfigForm({
       const msg = `模型 ${result.data.model} 连通成功（${result.data.latencyMs}ms，返回：${result.data.preview}）`;
       setPromptAssistTestMessage(msg);
       toast.success("AI 提示词接口连通成功", msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "网络异常，AI 提示词 API 连通测试失败";
+      setError(msg);
+      toast.error("AI 提示词 API 测试失败", msg);
     } finally {
       setTestingPromptAssist(false);
     }

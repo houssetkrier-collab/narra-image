@@ -1,5 +1,9 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+
+import { isPrivateAddress } from "@/lib/server/safe-remote-url";
 import {
   H3_DEFAULT_PRESETS,
   presetGroupFromFamily,
@@ -11,10 +15,20 @@ import {
 const PRESET_CACHE_TTL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 180_000;
-const MEDIA_DOWNLOAD_TIMEOUT_MS = 300_000;
+export const H3_MEDIA_DOWNLOAD_TIMEOUT_MS = 300_000;
+const MAX_MEDIA_REDIRECTS = 3;
 
 export const H3_MAX_VIDEO_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 export const H3_MAX_POSTER_DOWNLOAD_BYTES = 16 * 1024 * 1024;
+export const H3_JOB_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+export const H3_UPSTREAM_JOB_STATUSES = new Set([
+  "pending",
+  "running",
+  "done",
+  "failed",
+  "cancelled",
+] as const);
 
 export class H3ApiError extends Error {
   readonly status: number;
@@ -29,7 +43,7 @@ export class H3ApiError extends Error {
 }
 
 export type H3UpstreamJob = {
-  id: number;
+  id: string;
   status: "pending" | "running" | "done" | "failed" | "cancelled";
   preset: string;
   workflow_id: string;
@@ -59,6 +73,99 @@ let presetCache: CachedPresets | null = null;
 
 function apiUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/api/v1${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+export function normalizeH3JobId(raw: unknown): string {
+  const str =
+    typeof raw === "string"
+      ? raw.trim()
+      : typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
+        ? String(raw)
+        : "";
+  if (!str || !H3_JOB_ID_PATTERN.test(str)) {
+    throw new H3ApiError(502, "invalid_job_id", "H3 返回的任务标识格式无效");
+  }
+  return str;
+}
+
+function normalizeUpstreamJob(raw: unknown): H3UpstreamJob {
+  if (!raw || typeof raw !== "object") {
+    throw new H3ApiError(502, "invalid_job_payload", "H3 返回的任务数据格式异常");
+  }
+  const obj = raw as Record<string, unknown>;
+  const id = normalizeH3JobId(obj.id);
+  const rawStatus = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
+  if (!H3_UPSTREAM_JOB_STATUSES.has(rawStatus as H3UpstreamJob["status"])) {
+    throw new H3ApiError(502, "invalid_job_status", `H3 返回了未知任务状态：${rawStatus || "empty"}`);
+  }
+  return {
+    id,
+    status: rawStatus as H3UpstreamJob["status"],
+    preset: typeof obj.preset === "string" ? obj.preset : "",
+    workflow_id: typeof obj.workflow_id === "string" ? obj.workflow_id : "",
+    prompt: typeof obj.prompt === "string" ? obj.prompt : "",
+    width: typeof obj.width === "number" && Number.isFinite(obj.width) ? obj.width : null,
+    height: typeof obj.height === "number" && Number.isFinite(obj.height) ? obj.height : null,
+    seconds: typeof obj.seconds === "number" && Number.isFinite(obj.seconds) ? obj.seconds : null,
+    sampler_steps:
+      typeof obj.sampler_steps === "number" && Number.isFinite(obj.sampler_steps)
+        ? obj.sampler_steps
+        : null,
+    interpolate: typeof obj.interpolate === "boolean" ? obj.interpolate : null,
+    progress: typeof obj.progress === "string" ? obj.progress : "",
+    error: typeof obj.error === "string" ? obj.error : "",
+    has_video: Boolean(obj.has_video),
+    has_poster: Boolean(obj.has_poster),
+    created_at: typeof obj.created_at === "string" ? obj.created_at : "",
+    started_at: typeof obj.started_at === "string" ? obj.started_at : "",
+    finished_at: typeof obj.finished_at === "string" ? obj.finished_at : "",
+    client_request_id: typeof obj.client_request_id === "string" ? obj.client_request_id : "",
+  };
+}
+
+export function assertSafeH3TransferUrl(rawUrl: string, trustedBaseUrl?: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl, trustedBaseUrl);
+  } catch {
+    throw new H3ApiError(502, "invalid_transfer_url", "H3 返回的媒体传输地址无效");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new H3ApiError(502, "invalid_transfer_protocol", "H3 返回的媒体传输协议不受支持");
+  }
+  if (parsed.username || parsed.password) {
+    throw new H3ApiError(502, "invalid_transfer_credentials", "H3 返回的媒体地址不允许携带凭据");
+  }
+  if (trustedBaseUrl) {
+    try {
+      const trustedOrigin = new URL(trustedBaseUrl).origin;
+      if (parsed.origin === trustedOrigin) {
+        return parsed.href;
+      }
+    } catch {
+      // Ignore malformed trustedBaseUrl and apply strict public checks below
+    }
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    hostname.endsWith(".home.arpa") ||
+    (!hostname.includes(".") && isIP(hostname) === 0)
+  ) {
+    throw new H3ApiError(502, "unsafe_transfer_host", "已拦截指向本地或内网主机的媒体地址");
+  }
+  if (isIP(hostname) !== 0 && isPrivateAddress(hostname)) {
+    throw new H3ApiError(502, "unsafe_transfer_ip", "已拦截指向内网或保留 IP 的媒体地址");
+  }
+  return parsed.href;
+}
+
+function hashCardKey(cardCode: string): string {
+  return createHash("sha256").update(cardCode).digest("hex").slice(0, 16);
 }
 
 function authHeaders(cardCode: string, extra?: Record<string, string>): HeadersInit {
@@ -174,7 +281,7 @@ export async function fetchH3Presets(
     return { presets: H3_DEFAULT_PRESETS, source: "fallback" };
   }
 
-  const cacheKey = `${baseUrl}:${cardCode.slice(-6)}`;
+  const cacheKey = `${baseUrl}:${hashCardKey(cardCode)}`;
   if (!options.bypassCache && presetCache && presetCache.cacheKey === cacheKey && presetCache.expiresAt > Date.now()) {
     return { presets: presetCache.presets, source: "live" };
   }
@@ -247,11 +354,18 @@ export async function uploadH3Asset(
         let putOk = false;
         const putContentType = presign.contentType || input.mimeType || "application/octet-stream";
         for (const targetUrl of putUrls) {
+          let safeTargetUrl: string;
           try {
-            const putRes = await fetch(targetUrl, {
+            safeTargetUrl = assertSafeH3TransferUrl(targetUrl, baseUrl);
+          } catch {
+            continue;
+          }
+          try {
+            const putRes = await fetch(safeTargetUrl, {
               method: "PUT",
               headers: { "Content-Type": putContentType },
               body: bodyBytes,
+              redirect: "manual",
               signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
             });
             if (putRes.ok) {
@@ -361,21 +475,23 @@ export async function createH3Job(
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  return readJsonOrThrow<{ job: H3UpstreamJob; replayed: boolean }>(response);
+  const data = await readJsonOrThrow<{ job: unknown; replayed?: boolean }>(response);
+  return { job: normalizeUpstreamJob(data.job), replayed: Boolean(data.replayed) };
 }
 
 export async function getH3Job(
   baseUrl: string,
   cardCode: string,
-  h3JobId: number,
+  h3JobId: string,
 ): Promise<H3UpstreamJob> {
-  const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}`), {
+  const safeId = encodeURIComponent(normalizeH3JobId(h3JobId));
+  const response = await fetch(apiUrl(baseUrl, `/jobs/${safeId}`), {
     headers: authHeaders(cardCode),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     cache: "no-store",
   });
-  const data = await readJsonOrThrow<{ job: H3UpstreamJob }>(response);
-  return data.job;
+  const data = await readJsonOrThrow<{ job: unknown }>(response);
+  return normalizeUpstreamJob(data.job);
 }
 
 export async function getH3JobByRequestId(
@@ -392,30 +508,32 @@ export async function getH3JobByRequestId(
     },
   );
   if (response.status === 404) return null;
-  const data = await readJsonOrThrow<{ job: H3UpstreamJob }>(response);
-  return data.job;
+  const data = await readJsonOrThrow<{ job: unknown }>(response);
+  return normalizeUpstreamJob(data.job);
 }
 
 export async function cancelH3Job(
   baseUrl: string,
   cardCode: string,
-  h3JobId: number,
+  h3JobId: string,
 ): Promise<H3UpstreamJob> {
-  const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}/cancel`), {
+  const safeId = encodeURIComponent(normalizeH3JobId(h3JobId));
+  const response = await fetch(apiUrl(baseUrl, `/jobs/${safeId}/cancel`), {
     method: "POST",
     headers: authHeaders(cardCode),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  const data = await readJsonOrThrow<{ job: H3UpstreamJob }>(response);
-  return data.job;
+  const data = await readJsonOrThrow<{ job: unknown }>(response);
+  return normalizeUpstreamJob(data.job);
 }
 
 export async function deleteH3Job(
   baseUrl: string,
   cardCode: string,
-  h3JobId: number,
+  h3JobId: string,
 ): Promise<void> {
-  const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}`), {
+  const safeId = encodeURIComponent(normalizeH3JobId(h3JobId));
+  const response = await fetch(apiUrl(baseUrl, `/jobs/${safeId}`), {
     method: "DELETE",
     headers: authHeaders(cardCode),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -429,19 +547,20 @@ export async function deleteH3Job(
 export async function resolveH3MediaLocation(
   baseUrl: string,
   cardCode: string,
-  h3JobId: number,
+  h3JobId: string,
   kind: "video" | "poster",
   download = false,
-  options: { range?: string | null } = {},
+  options: { range?: string | null; timeoutMs?: number } = {},
 ): Promise<{ redirectUrl: string } | { response: Response }> {
+  const safeId = encodeURIComponent(normalizeH3JobId(h3JobId));
   const suffix = kind === "video"
-    ? `/jobs/${h3JobId}/video${download ? "?download=1" : ""}`
-    : `/jobs/${h3JobId}/poster`;
+    ? `/jobs/${safeId}/video${download ? "?download=1" : ""}`
+    : `/jobs/${safeId}/poster`;
   const extraHeaders = options.range ? { Range: options.range } : undefined;
   const response = await fetch(apiUrl(baseUrl, suffix), {
     headers: authHeaders(cardCode, extraHeaders),
     redirect: "manual",
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
     cache: "no-store",
   });
 
@@ -450,7 +569,7 @@ export async function resolveH3MediaLocation(
     if (!location) {
       throw new H3ApiError(502, "missing_redirect", "H3 未返回成片下载地址");
     }
-    const resolved = new URL(location, baseUrl).href;
+    const resolved = assertSafeH3TransferUrl(location, baseUrl);
     return { redirectUrl: resolved };
   }
 
@@ -460,29 +579,30 @@ export async function resolveH3MediaLocation(
   return { response };
 }
 
-export async function openH3MediaStream(
-  baseUrl: string,
-  cardCode: string,
-  h3JobId: number,
+async function fetchMediaFollowingSafeRedirects(
+  initialUrl: string,
+  trustedBaseUrl: string,
   kind: "video" | "poster",
-): Promise<{
-  stream: ReadableStream<Uint8Array>;
-  contentType: string;
-  contentLength: number | null;
-}> {
-  const maxBytes = kind === "video" ? H3_MAX_VIDEO_DOWNLOAD_BYTES : H3_MAX_POSTER_DOWNLOAD_BYTES;
-  const firstStep = await resolveH3MediaLocation(baseUrl, cardCode, h3JobId, kind, kind === "video");
+): Promise<Response> {
+  let currentUrl = assertSafeH3TransferUrl(initialUrl, trustedBaseUrl);
+  const signal = AbortSignal.timeout(H3_MEDIA_DOWNLOAD_TIMEOUT_MS);
 
-  let targetResponse: Response;
-  if ("response" in firstStep) {
-    targetResponse = firstStep.response;
-    if (!targetResponse.ok) throw await parseErrorResponse(targetResponse);
-  } else {
+  for (let hop = 0; hop <= MAX_MEDIA_REDIRECTS; hop++) {
     // Follow 302 without forwarding the card code to third-party object storage
-    const fileRes = await fetch(firstStep.redirectUrl, {
-      signal: AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS),
+    const fileRes = await fetch(currentUrl, {
+      redirect: "manual",
+      signal,
       cache: "no-store",
     });
+    if (fileRes.status >= 300 && fileRes.status < 400) {
+      const nextLocation = fileRes.headers.get("location");
+      await fileRes.body?.cancel().catch(() => undefined);
+      if (!nextLocation || hop === MAX_MEDIA_REDIRECTS) {
+        throw new H3ApiError(502, "media_redirect_failed", `下载 H3 ${kind} 重定向异常`);
+      }
+      currentUrl = assertSafeH3TransferUrl(nextLocation, currentUrl);
+      continue;
+    }
     if (!fileRes.ok) {
       throw new H3ApiError(
         fileRes.status,
@@ -490,7 +610,33 @@ export async function openH3MediaStream(
         `下载 H3 ${kind} 失败：HTTP ${fileRes.status}`,
       );
     }
-    targetResponse = fileRes;
+    return fileRes;
+  }
+
+  throw new H3ApiError(502, "media_redirect_failed", `下载 H3 ${kind} 重定向次数超限`);
+}
+
+export async function openH3MediaStream(
+  baseUrl: string,
+  cardCode: string,
+  h3JobId: string,
+  kind: "video" | "poster",
+): Promise<{
+  stream: ReadableStream<Uint8Array>;
+  contentType: string;
+  contentLength: number | null;
+}> {
+  const maxBytes = kind === "video" ? H3_MAX_VIDEO_DOWNLOAD_BYTES : H3_MAX_POSTER_DOWNLOAD_BYTES;
+  const firstStep = await resolveH3MediaLocation(baseUrl, cardCode, h3JobId, kind, kind === "video", {
+    timeoutMs: H3_MEDIA_DOWNLOAD_TIMEOUT_MS,
+  });
+
+  let targetResponse: Response;
+  if ("response" in firstStep) {
+    targetResponse = firstStep.response;
+    if (!targetResponse.ok) throw await parseErrorResponse(targetResponse);
+  } else {
+    targetResponse = await fetchMediaFollowingSafeRedirects(firstStep.redirectUrl, baseUrl, kind);
   }
 
   const declaredRaw = targetResponse.headers.get("content-length");
@@ -550,23 +696,18 @@ async function readResponseBytesWithLimit(
 export async function downloadH3MediaBuffer(
   baseUrl: string,
   cardCode: string,
-  h3JobId: number,
+  h3JobId: string,
   kind: "video" | "poster",
 ): Promise<{ buffer: Buffer; contentType: string }> {
   const maxBytes = kind === "video" ? H3_MAX_VIDEO_DOWNLOAD_BYTES : H3_MAX_POSTER_DOWNLOAD_BYTES;
-  const firstStep = await resolveH3MediaLocation(baseUrl, cardCode, h3JobId, kind, kind === "video");
+  const firstStep = await resolveH3MediaLocation(baseUrl, cardCode, h3JobId, kind, kind === "video", {
+    timeoutMs: H3_MEDIA_DOWNLOAD_TIMEOUT_MS,
+  });
   if ("response" in firstStep) {
     if (!firstStep.response.ok) throw await parseErrorResponse(firstStep.response);
     return readResponseBytesWithLimit(firstStep.response, maxBytes);
   }
 
-  // Follow 302 without forwarding the card code to third-party object storage
-  const fileRes = await fetch(firstStep.redirectUrl, {
-    signal: AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS),
-    cache: "no-store",
-  });
-  if (!fileRes.ok) {
-    throw new H3ApiError(fileRes.status, "media_download_failed", `下载 H3 ${kind} 失败：HTTP ${fileRes.status}`);
-  }
+  const fileRes = await fetchMediaFollowingSafeRedirects(firstStep.redirectUrl, baseUrl, kind);
   return readResponseBytesWithLimit(fileRes, maxBytes);
 }

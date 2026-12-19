@@ -210,7 +210,7 @@ export type H3VideoJobStatus =
 
 export type H3VideoJobDTO = {
   id: string;
-  h3JobId: number | null;
+  h3JobId: string | null;
   modeKind: "preset" | "workflow";
   modeName: string;
   modeLabel: string;
@@ -344,6 +344,19 @@ export function getPresetByName(
   return presets.find((item) => item.name === name);
 }
 
+export function resolveEquivalentPreset(
+  presets: readonly H3PresetInfo[],
+  name: string,
+): H3PresetInfo | undefined {
+  const exact = getPresetByName(presets, name);
+  if (exact) return exact;
+  if (!Object.hasOwn(PRESET_ORDER_MAP, name)) return undefined;
+  const targetOrder = PRESET_ORDER_MAP[name].order;
+  return presets.find(
+    (item) => Object.hasOwn(PRESET_ORDER_MAP, item.name) && PRESET_ORDER_MAP[item.name].order === targetOrder,
+  );
+}
+
 function assertValidRefs(refs: string[], fieldLabel: string, maxCount: number) {
   if (refs.length > maxCount) {
     throw new Error(
@@ -410,19 +423,21 @@ export function buildH3CreateJobPayload(
     }
     const allowedHeights = preset.heights?.length ? preset.heights : [480, 720, 1080];
     const targetHeight = input.height ?? 720;
-    if (targetHeight < 480 || targetHeight > 1080) {
+    if (!Number.isInteger(targetHeight) || targetHeight < 480 || targetHeight > 1080) {
       throw new Error("超分目标清晰度仅支持 480–1080");
     }
-    const finalHeight = allowedHeights.includes(targetHeight) ? targetHeight : targetHeight;
+    if (!allowedHeights.includes(targetHeight)) {
+      throw new Error(`超分目标清晰度仅支持 ${allowedHeights.join(" / ")}`);
+    }
     payload.video = video;
-    payload.height = finalHeight;
+    payload.height = targetHeight;
     return {
       modeKind,
       payload,
       normalized: {
         prompt: "",
         width: null,
-        height: finalHeight,
+        height: targetHeight,
         seconds: null,
         samplerSteps: null,
         interpolate: null,
@@ -494,7 +509,7 @@ export function buildH3CreateJobPayload(
   if (preset.family === "direct") {
     const w = input.width ?? preset.canvasWidth ?? 1344;
     const h = input.height ?? preset.canvasHeight ?? 768;
-    if (w < 256 || h < 256 || Math.max(w, h) > 1440) {
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w < 256 || h < 256 || Math.max(w, h) > 1440) {
       throw new Error("画幅宽高需在 256–1440 之间，且长边不超过 1440");
     }
     normalizedWidth = w;
@@ -532,7 +547,7 @@ export function buildH3CreateJobPayload(
   if (preset.family === "template") {
     const w = input.width ?? preset.canvasWidth ?? 1344;
     const h = input.height ?? preset.canvasHeight ?? 768;
-    if (w < 256 || h < 256 || Math.max(w, h) > 1440) {
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w < 256 || h < 256 || Math.max(w, h) > 1440) {
       throw new Error("模板画幅长边不能超过 1440");
     }
     normalizedWidth = w;

@@ -25,14 +25,8 @@ function buildClientCacheKey(config: ResolvedR2Config): string {
   return `${config.endpoint}|${config.accessKeyId}|${secretHash}`;
 }
 
-function getR2Client(config: ResolvedR2Config): S3Client {
-  const key = buildClientCacheKey(config);
-  const cached = r2ClientCache.get(key);
-  if (cached) {
-    return cached;
-  }
-
-  const client = new S3Client({
+function createR2Client(config: ResolvedR2Config): S3Client {
+  return new S3Client({
     region: "auto",
     endpoint: config.endpoint,
     forcePathStyle: true,
@@ -41,13 +35,22 @@ function getR2Client(config: ResolvedR2Config): S3Client {
       secretAccessKey: config.secretAccessKey,
     },
   });
+}
+
+function getR2Client(config: ResolvedR2Config): S3Client {
+  const key = buildClientCacheKey(config);
+  const cached = r2ClientCache.get(key);
+  if (cached) {
+    return cached;
+  }
+
+  const client = createR2Client(config);
 
   if (r2ClientCache.size >= MAX_CACHED_CLIENTS) {
     const oldestKey = r2ClientCache.keys().next().value;
     if (oldestKey) {
-      const oldestClient = r2ClientCache.get(oldestKey);
+      // Drop from cache without calling destroy() so in-flight multipart uploads finish cleanly.
       r2ClientCache.delete(oldestKey);
-      oldestClient?.destroy();
     }
   }
   r2ClientCache.set(key, client);
@@ -365,10 +368,14 @@ export async function deleteR2Objects(
 }
 
 export async function testR2Connection(config: ResolvedR2Config): Promise<void> {
-  const client = getR2Client(config);
-  await client.send(
-    new HeadBucketCommand({
-      Bucket: config.bucket,
-    }),
-  );
+  const client = createR2Client(config);
+  try {
+    await client.send(
+      new HeadBucketCommand({
+        Bucket: config.bucket,
+      }),
+    );
+  } finally {
+    client.destroy();
+  }
 }

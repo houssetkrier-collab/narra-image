@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { H3_DEFAULT_PRESETS, type VideoQuotaSummary } from "@/lib/h3-video/catalog";
 import {
+  assertSafeH3TransferUrl,
   cancelH3Job,
   createH3Job,
   deleteH3Job,
@@ -14,13 +15,14 @@ import {
   getH3JobByRequestId,
   H3ApiError,
   H3_MAX_VIDEO_DOWNLOAD_BYTES,
+  normalizeH3JobId,
   openH3MediaStream,
   resolveH3MediaLocation,
   type H3UpstreamJob,
 } from "@/lib/h3-video/client";
 import { getH3VideoConfig, type ResolvedH3VideoConfig } from "@/lib/h3-video/config";
 import { getVideoQuota, releaseVideoQuotaReservation, reserveVideoQuota } from "@/lib/h3-video/quota";
-import { persistH3MediaStreamToR2 } from "@/lib/h3-video/r2-storage";
+import { deleteR2Objects, persistH3MediaStreamToR2 } from "@/lib/h3-video/r2-storage";
 import {
   cancelUserH3VideoJob,
   deleteUserH3VideoJob,
@@ -35,6 +37,7 @@ const { jobs, transaction } = vi.hoisted(() => ({
   jobs: {
     create: vi.fn(),
     delete: vi.fn(),
+    deleteMany: vi.fn(),
     findMany: vi.fn(),
     findUnique: vi.fn(),
     update: vi.fn(),
@@ -43,7 +46,14 @@ const { jobs, transaction } = vi.hoisted(() => ({
   },
   transaction: vi.fn(),
 }));
-const tx = { h3VideoJob: { create: jobs.create, updateManyAndReturn: vi.fn() } };
+const tx = {
+  h3VideoJob: {
+    create: jobs.create,
+    findUnique: jobs.findUnique,
+    deleteMany: jobs.deleteMany,
+    updateManyAndReturn: vi.fn(),
+  },
+};
 
 vi.mock("next/server", () => ({ after: vi.fn() }));
 const riskGate = vi.hoisted(() => ({ user: vi.fn(), state: vi.fn() }));
@@ -66,7 +76,8 @@ vi.mock("@/lib/h3-video/config", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/h3-video/config")>(),
   getH3VideoConfig: vi.fn(),
 }));
-vi.mock("@/lib/h3-video/quota", () => ({
+vi.mock("@/lib/h3-video/quota", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/h3-video/quota")>(),
   getVideoQuota: vi.fn(),
   releaseVideoQuotaReservation: vi.fn(),
   reserveVideoQuota: vi.fn(),
@@ -108,7 +119,7 @@ function makeJob(overrides: Partial<H3VideoJob> = {}): H3VideoJob {
     id: "job-1",
     userId: "owner",
     clientRequestId: "request-1",
-    h3JobId: 42,
+    h3JobId: "jd9yj3zfbjn9",
     modeKind: "preset",
     modeName: "standard",
     modeLabel: "15 秒横屏",
@@ -145,7 +156,7 @@ const storedMedia = {
   r2PosterUrl: "https://old.example.test/job-1.webp",
 };
 const upstreamJob: H3UpstreamJob = {
-  id: 42,
+  id: "jd9yj3zfbjn9",
   status: "done",
   preset: "standard",
   workflow_id: "",
@@ -170,6 +181,7 @@ beforeEach(() => {
   vi.mocked(getH3VideoConfig).mockResolvedValue(config);
   vi.mocked(getVideoQuota).mockResolvedValue(quota);
   jobs.updateMany.mockResolvedValue({ count: 1 });
+  jobs.deleteMany.mockResolvedValue({ count: 1 });
   jobs.update.mockImplementation(async ({ data }) => makeJob(data));
   transaction.mockImplementation(async (callback) => callback(tx));
 });
@@ -268,10 +280,52 @@ describe("H3 video job persistence", () => {
       posterBytes: poster.buffer,
       posterContentType: poster.contentType,
     });
-    expect(jobs.update).toHaveBeenCalledWith({
-      where: { id: job.id },
+    expect(jobs.updateMany).toHaveBeenCalledWith({
+      where: { id: job.id, status: "persisting" },
       data: { status: "done", progressText: "已完成（已持久保存）", storageBackend: "r2", persistError: null, ...storedMedia },
     });
+  });
+
+  it("cleans up uploaded R2 objects when persistence completes after the job was removed", async () => {
+    const job = makeJob();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1));
+        controller.close();
+      },
+    });
+    vi.mocked(openH3MediaStream).mockResolvedValue({ stream, contentType: "video/mp4", contentLength: 1 });
+    vi.mocked(downloadH3MediaBuffer).mockResolvedValue({ buffer: Buffer.from("p"), contentType: "image/webp" });
+    vi.mocked(persistH3MediaStreamToR2).mockResolvedValue(storedMedia);
+    jobs.updateMany
+      .mockResolvedValueOnce({ count: 1 }) // claim persisting
+      .mockResolvedValueOnce({ count: 0 }); // job deleted before finish
+
+    await syncH3VideoJobRecord(job, config);
+    const work = vi.mocked(after).mock.calls[0][0];
+    if (typeof work !== "function") throw new Error("Expected after callback");
+    await work();
+
+    expect(deleteR2Objects).toHaveBeenCalledWith(r2, [storedMedia.r2VideoKey, storedMedia.r2PosterKey]);
+  });
+
+  it("recovers stale persisting jobs (>10m) during listUserH3VideoJobs", async () => {
+    const stalePersisting = makeJob({
+      status: "persisting",
+      updatedAt: new Date(Date.now() - 11 * 60 * 1000),
+    });
+    const resetDone = { ...stalePersisting, status: "done", updatedAt: new Date() };
+    jobs.findMany.mockResolvedValue([stalePersisting]);
+    jobs.updateManyAndReturn.mockResolvedValue([resetDone]);
+    jobs.updateMany.mockResolvedValue({ count: 1 });
+
+    const listed = await listUserH3VideoJobs(stalePersisting.userId);
+    expect(jobs.updateManyAndReturn).toHaveBeenCalledWith({
+      where: { id: stalePersisting.id, status: "persisting", updatedAt: stalePersisting.updatedAt },
+      data: { status: "done" },
+    });
+    expect(listed.jobs[0]).toMatchObject({ id: stalePersisting.id, status: "persisting" });
+    expect(after).toHaveBeenCalledTimes(1);
   });
 
   it("returns the current job without scheduling when a concurrent request claims it first", async () => {
@@ -306,8 +360,8 @@ describe("H3 video job persistence", () => {
     vi.mocked(persistH3MediaStreamToR2).mockRejectedValue(new Error(uploadError));
 
     await expect(syncH3VideoJobRecord(job, config)).resolves.toMatchObject({ status: "persisting" });
-    await vi.waitFor(() => expect(jobs.update).toHaveBeenCalledWith({
-      where: { id: job.id },
+    await vi.waitFor(() => expect(jobs.updateMany).toHaveBeenCalledWith({
+      where: { id: job.id, status: "persisting" },
       data: { status: "done", progressText: "已完成", storageBackend: "upstream", persistError: uploadError.slice(0, 300) },
     }));
     expect(downloadH3MediaBuffer).not.toHaveBeenCalled();
@@ -350,15 +404,31 @@ describe("H3 video quota and job mutations", () => {
     expect(releaseVideoQuotaReservation).not.toHaveBeenCalled();
   });
 
-  it("deletes a completed job without refunding it and returns the caller's quota", async () => {
+  it("deletes a completed job atomically without refunding it and returns the caller's quota", async () => {
     const job = makeJob();
     jobs.findUnique.mockResolvedValue(job);
     vi.mocked(deleteH3Job).mockResolvedValue(undefined);
 
     await expect(deleteUserH3VideoJob(job.id, "admin", true)).resolves.toEqual({ quota });
-    expect(jobs.delete).toHaveBeenCalledWith({ where: { id: job.id } });
+    expect(jobs.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: job.id,
+        status: { notIn: ["submitting", "pending", "running", "persisting"] },
+        updatedAt: job.updatedAt,
+      },
+    });
     expect(releaseVideoQuotaReservation).not.toHaveBeenCalled();
     expect(getVideoQuota).toHaveBeenCalledWith("admin");
+  });
+
+  it("aborts deletion without touching upstream or R2 when a concurrent state transition wins", async () => {
+    const job = makeJob({ status: "done" });
+    jobs.findUnique.mockResolvedValue(job);
+    jobs.deleteMany.mockResolvedValue({ count: 0 });
+
+    await expect(deleteUserH3VideoJob(job.id, job.userId, false)).rejects.toThrow("状态正在更新");
+    expect(deleteH3Job).not.toHaveBeenCalled();
+    expect(deleteR2Objects).not.toHaveBeenCalled();
   });
 
   it("cancels a queued job and refunds its reservation but returns the caller's quota", async () => {
@@ -480,44 +550,86 @@ describe("H3 video quota and job mutations", () => {
     it("keeps the reservation and submitting status if the recovery lookup also fails", async () => {
       vi.mocked(getH3JobByRequestId).mockRejectedValue(new TypeError("network unreachable"));
       const progressText = "网络波动，正在确认上游排队状态…";
+      jobs.updateManyAndReturn.mockResolvedValue([{ ...submittingJob, progressText }]);
 
       await expect(submitH3VideoJob(input)).resolves.toMatchObject({ job: { status: "submitting", progressText }, quota });
-      expect(jobs.update).toHaveBeenCalledExactlyOnceWith({ where: { id: submittingJob.id }, data: { progressText } });
+      expect(jobs.updateManyAndReturn).toHaveBeenCalledExactlyOnceWith({
+        where: { id: submittingJob.id, status: "submitting" },
+        data: { progressText },
+      });
       expect(releaseVideoQuotaReservation).not.toHaveBeenCalled();
     });
 
-    it("refunds and rethrows only after the lookup confirms a 404", async () => {
+    it("atomically refunds and rethrows only after the lookup confirms a 404", async () => {
       vi.mocked(getH3JobByRequestId).mockResolvedValue(null);
+      tx.h3VideoJob.updateManyAndReturn.mockResolvedValue([{ ...submittingJob, status: "failed" }]);
 
       await expect(submitH3VideoJob(input)).rejects.toBe(submissionError);
-      expect(jobs.update).toHaveBeenCalledWith({
-        where: { id: submittingJob.id },
+      expect(tx.h3VideoJob.updateManyAndReturn).toHaveBeenCalledWith({
+        where: { id: submittingJob.id, status: "submitting" },
         data: { status: "failed", errorMessage: submissionError.message, finishedAt: expect.any(Date) },
       });
-      expect(releaseVideoQuotaReservation).toHaveBeenCalledExactlyOnceWith(submittingJob.id);
+      expect(releaseVideoQuotaReservation).toHaveBeenCalledExactlyOnceWith(submittingJob.id, expect.any(Date), tx);
     });
 
-    it("applies a recovered job without refunding the reservation", async () => {
-      const recovered = { ...upstreamJob, status: "pending" as const, has_video: false, has_poster: false };
+    it("applies a recovered string-ID job without refunding the reservation", async () => {
+      const recovered = { ...upstreamJob, id: "jd9yj3zfbjn9", status: "pending" as const, has_video: false, has_poster: false };
       vi.mocked(getH3JobByRequestId).mockResolvedValue(recovered);
       jobs.updateManyAndReturn.mockImplementation(async ({ data }) => [{ ...submittingJob, ...data }]);
 
-      await expect(submitH3VideoJob(input)).resolves.toMatchObject({ job: { status: "pending", h3JobId: recovered.id }, quota });
+      await expect(submitH3VideoJob(input)).resolves.toMatchObject({ job: { status: "pending", h3JobId: "jd9yj3zfbjn9" }, quota });
       expect(releaseVideoQuotaReservation).not.toHaveBeenCalled();
+    });
+
+    it("atomically fails and refunds a submitting job stuck beyond 24h when upstream keeps erroring", async () => {
+      const ancient = makeJob({
+        status: "submitting",
+        h3JobId: null,
+        createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+      });
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.mocked(getH3JobByRequestId).mockRejectedValue(new H3ApiError(502, "bad_gateway", "Upstream 502"));
+      tx.h3VideoJob.updateManyAndReturn.mockResolvedValue([{ ...ancient, status: "failed" }]);
+
+      const result = await syncH3VideoJobRecord(ancient, config);
+      expect(result.status).toBe("failed");
+      expect(releaseVideoQuotaReservation).toHaveBeenCalledExactlyOnceWith(ancient.id, expect.any(Date), tx);
     });
   });
 });
 
-describe("H3 video media ranges", () => {
+describe("H3 video client ID normalization, URL safety, and media ranges", () => {
+  it("normalizes both string and legacy integer upstream job IDs and rejects unsafe IDs", () => {
+    expect(normalizeH3JobId("jd9yj3zfbjn9")).toBe("jd9yj3zfbjn9");
+    expect(normalizeH3JobId(42)).toBe("42");
+    expect(() => normalizeH3JobId("../admin")).toThrow("任务标识格式无效");
+    expect(() => normalizeH3JobId("")).toThrow("任务标识格式无效");
+  });
+
+  it("blocks private/non-HTTP redirect targets while allowing public HTTPS and same-origin URLs", () => {
+    expect(assertSafeH3TransferUrl("https://cdn.example.com/v.mp4", "https://h3.example.test")).toBe(
+      "https://cdn.example.com/v.mp4",
+    );
+    expect(assertSafeH3TransferUrl("/api/v1/file.mp4", "http://127.0.0.1:8080")).toBe(
+      "http://127.0.0.1:8080/api/v1/file.mp4",
+    );
+    expect(() => assertSafeH3TransferUrl("http://169.254.169.254/latest/meta-data", "https://h3.example.test")).toThrow();
+    expect(() => assertSafeH3TransferUrl("http://127.0.0.1:6379/", "https://h3.example.test")).toThrow();
+    expect(() => assertSafeH3TransferUrl("javascript:alert(1)", "https://h3.example.test")).toThrow();
+  });
+
   it("returns the upstream 416 and its Content-Range for the media route", async () => {
     const response = new Response(null, { status: 416, headers: { "Content-Range": "bytes */1000" } });
     const fetchMedia = vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
 
-    await expect(resolveH3MediaLocation(config.baseUrl, config.cardCode, 42, "video", true, {
+    await expect(resolveH3MediaLocation(config.baseUrl, config.cardCode, "jd9yj3zfbjn9", "video", true, {
       range: "bytes=1000-",
     })).resolves.toEqual({ response });
-    expect(fetchMedia).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-      headers: expect.objectContaining({ Range: "bytes=1000-" }),
-    }));
+    expect(fetchMedia).toHaveBeenCalledWith(
+      "https://h3.example.test/api/v1/jobs/jd9yj3zfbjn9/video?download=1",
+      expect.objectContaining({
+        headers: expect.objectContaining({ Range: "bytes=1000-" }),
+      }),
+    );
   });
 });

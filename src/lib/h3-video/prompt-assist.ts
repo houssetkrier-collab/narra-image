@@ -320,7 +320,12 @@ async function resolveSafePublicApiEndpoint(rawUrl: string) {
   if (addresses.length === 0 || addresses.some(isPrivateOrReservedIp)) {
     throw new Error("自定义 API 域名解析到内网或保留地址，已拒绝访问");
   }
-  return { endpoint, url, hostname, addresses };
+  // Prefer IPv4 addresses first so IPv4-only Docker containers don't fail immediately on AAAA-first hosts.
+  const ordered = [
+    ...addresses.filter((addr) => isIP(addr) === 4),
+    ...addresses.filter((addr) => isIP(addr) !== 4),
+  ];
+  return { endpoint, url, hostname, addresses: ordered };
 }
 
 export async function assertSafePublicApiUrl(rawUrl: string): Promise<string> {
@@ -946,8 +951,9 @@ function combineAbortSignals(timeoutMs: number, externalSignal?: AbortSignal): {
   };
 }
 
-function postPinnedChat(
-  { url, hostname, addresses }: Awaited<ReturnType<typeof resolveSafePublicApiEndpoint>>,
+function postPinnedChatSingleAddress(
+  { url, hostname }: Pick<Awaited<ReturnType<typeof resolveSafePublicApiEndpoint>>, "url" | "hostname">,
+  address: string,
   headers: Record<string, string>,
   body: string,
   signal: AbortSignal,
@@ -955,7 +961,8 @@ function postPinnedChat(
   return new Promise((resolve, reject) => {
     const fail = (err?: unknown) => {
       if (signal.aborted) {
-        reject(err instanceof Error ? err : new Error("AI 提示词请求已取消或超时"));
+        const reason = signal.reason instanceof Error ? signal.reason : err;
+        reject(reason instanceof Error ? reason : new Error("AI 提示词请求已取消或超时"));
         return;
       }
       reject(new Error("AI 提示词接口调用失败"));
@@ -965,7 +972,7 @@ function postPinnedChat(
         {
           agent: false,
           headers: { ...headers, Host: url.host, "Content-Length": Buffer.byteLength(body) },
-          hostname: addresses[0],
+          hostname: address,
           method: "POST",
           path: `${url.pathname}${url.search}`,
           port: url.port || undefined,
@@ -994,9 +1001,31 @@ function postPinnedChat(
   });
 }
 
+async function postPinnedChat(
+  resolved: Awaited<ReturnType<typeof resolveSafePublicApiEndpoint>>,
+  headers: Record<string, string>,
+  body: string,
+  signal: AbortSignal,
+): Promise<{ status: number; contentType: string; body: ReadableStream<Uint8Array> }> {
+  const candidates = resolved.addresses.slice(0, 4);
+  let lastError: unknown = new Error("AI 提示词接口调用失败");
+  for (const address of candidates) {
+    try {
+      return await postPinnedChatSingleAddress(resolved, address, headers, body, signal);
+    } catch (err) {
+      lastError = err;
+      if (signal.aborted || (err instanceof Error && err.message.includes("不允许重定向"))) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
+}
+
 async function readAiResponseText(
   body: ReadableStream<Uint8Array> | null,
   maxBytes = MAX_AI_RESPONSE_BYTES,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!body) return "";
   const reader = body.getReader();
@@ -1005,6 +1034,9 @@ async function readAiResponseText(
   try {
     while (true) {
       const { done, value } = await reader.read().catch(() => {
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error ? signal.reason : new Error("AI 提示词请求已取消或超时");
+        }
         throw new Error("AI 提示词接口读取响应失败");
       });
       if (done) break;
@@ -1089,6 +1121,11 @@ async function readAiSseStream(
     onDelta?: (delta: string) => void;
     onProgress?: (progress: H3PromptAssistProgressEvent) => void;
   },
+  options: {
+    apiKey: string;
+    isByok: boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<{ content: string; finishReason: string }> {
   if (!body) {
     throw new Error("AI 接口未返回有效文本内容");
@@ -1129,8 +1166,9 @@ async function readAiSseStream(
       }>;
     };
     if (obj.error) {
-      const msg = typeof obj.error === "string" ? obj.error : obj.error.message;
-      throw new Error(msg || "AI 流式接口返回错误");
+      const rawMsg = typeof obj.error === "string" ? obj.error : obj.error.message;
+      const safeDetail = rawMsg ? formatAiErrorDetail(rawMsg, options.apiKey, options.isByok) : "";
+      throw new Error(safeDetail || "AI 流式接口返回错误");
     }
     const choice = obj.choices?.[0];
     if (!choice) return;
@@ -1166,6 +1204,11 @@ async function readAiSseStream(
   try {
     while (true) {
       const { done, value } = await reader.read().catch(() => {
+        if (options.signal?.aborted) {
+          throw options.signal.reason instanceof Error
+            ? options.signal.reason
+            : new Error("AI 提示词请求已取消或超时");
+        }
         throw new Error("AI 提示词接口读取流式响应失败");
       });
       if (done) break;
@@ -1195,9 +1238,13 @@ async function readAiSseStream(
         rawFallbackBuffer += tail;
       }
     }
-    if (lineBuffer.startsWith("data:")) {
-      sawSseEvent = true;
-      processDataPayload(lineBuffer.slice(5));
+    if (lineBuffer) {
+      for (const line of lineBuffer.split(/\r?\n/)) {
+        if (line.startsWith("data:")) {
+          sawSseEvent = true;
+          processDataPayload(line.slice(5));
+        }
+      }
     }
     const flushed = filter.flush();
     if (flushed) {
@@ -1216,6 +1263,12 @@ async function readAiSseStream(
       parsed = JSON.parse(rawFallbackBuffer);
     } catch {
       throw new Error("AI 提示词接口返回的不是合法 JSON");
+    }
+    if (parsed && typeof parsed === "object" && "error" in parsed && (parsed as { error?: unknown }).error) {
+      const errField = (parsed as { error?: { message?: string } | string }).error;
+      const rawMsg = typeof errField === "string" ? errField : errField?.message;
+      const safeDetail = rawMsg ? formatAiErrorDetail(rawMsg, options.apiKey, options.isByok) : "";
+      throw new Error(safeDetail || "AI 接口返回错误");
     }
     return extractChatResponse(parsed);
   }
@@ -1328,13 +1381,25 @@ async function callOpenAiChat(
     const isSse = ok && wantStream && /text\/event-stream/i.test(response.contentType);
 
     if (isSse) {
-      return await readAiSseStream(response.body, {
-        onDelta: options.onDelta,
-        onProgress: options.onProgress,
-      });
+      return await readAiSseStream(
+        response.body,
+        {
+          onDelta: options.onDelta,
+          onProgress: options.onProgress,
+        },
+        {
+          apiKey: config.apiKey,
+          isByok,
+          signal,
+        },
+      );
     }
 
-    const rawText = await readAiResponseText(response.body, MAX_AI_RESPONSE_BYTES);
+    const rawText = await readAiResponseText(
+      response.body,
+      ok && wantStream ? MAX_AI_STREAM_BYTES : MAX_AI_RESPONSE_BYTES,
+      signal,
+    );
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawText);
@@ -1346,10 +1411,18 @@ async function callOpenAiChat(
             controller.close();
           },
         });
-        return await readAiSseStream(fakeStream, {
-          onDelta: options.onDelta,
-          onProgress: options.onProgress,
-        });
+        return await readAiSseStream(
+          fakeStream,
+          {
+            onDelta: options.onDelta,
+            onProgress: options.onProgress,
+          },
+          {
+            apiKey: config.apiKey,
+            isByok,
+            signal,
+          },
+        );
       }
       if (ok) throw new Error("AI 提示词接口返回的不是合法 JSON");
     }
@@ -1405,6 +1478,7 @@ export async function generateH3VideoPrompt(
   input: H3PromptAssistInput,
   options: {
     enforcePublicHttps?: boolean;
+    redactSiteDebug?: boolean;
     stream?: boolean;
     signal?: AbortSignal;
     onDelta?: (delta: string) => void;
@@ -1473,11 +1547,12 @@ export async function generateH3VideoPrompt(
         })
       : lintH3DirectorPrompt(prompt, {
           seconds: input.seconds,
-          format: input.format,
+          format: input.stage === "script" ? "cn_storyboard" : input.format,
           assetCounts: input.assetCounts,
           presetFamily: input.presetFamily,
         });
   const latencyMs = Date.now() - startedAt;
+  const redactSite = options.redactSiteDebug === true;
 
   return {
     prompt,
@@ -1489,7 +1564,7 @@ export async function generateH3VideoPrompt(
     latencyMs,
     debug: {
       model: config.model,
-      endpointHost: safeEndpointHost(config.baseUrl),
+      endpointHost: redactSite ? "site" : safeEndpointHost(config.baseUrl),
       stream: options.stream === true,
       temperature,
       maxTokens,
@@ -1498,7 +1573,9 @@ export async function generateH3VideoPrompt(
       latencyMs,
       visionCount: Math.min(H3_MAX_VISION_IMAGES, (input.visionImages ?? []).length),
       strippedTags,
-      systemPreview: serializeDebugMessageContent(messages[0].content),
+      systemPreview: redactSite
+        ? "[站长公共通道系统提示词已隐藏]"
+        : serializeDebugMessageContent(messages[0].content),
       userPreview: serializeDebugMessageContent(messages[1].content),
     },
   };

@@ -5,6 +5,7 @@ import { requireTurnstile } from "@/lib/auth/turnstile";
 import { H3ApiError } from "@/lib/h3-video/client";
 import { H3_MAX_PROMPT_CHARS } from "@/lib/h3-video/prompt-assist-shared";
 import { listUserH3VideoJobs, submitH3VideoJob } from "@/lib/h3-video/service";
+import { isRiskEnforcementError } from "@/lib/risk/contracts";
 import { requireCurrentUserRecord } from "@/lib/server/current-user";
 import { getErrorMessage, jsonError, jsonOk, parseJsonBody } from "@/lib/server/http";
 
@@ -62,6 +63,13 @@ export async function POST(request: Request) {
 
     return jsonOk(result, { status: 201 });
   } catch (error) {
+    if (isRiskEnforcementError(error)) {
+      const response = jsonError(error.message, error.status, error.code);
+      if (error.retryAfterSeconds !== null) {
+        response.headers.set("Retry-After", String(error.retryAfterSeconds));
+      }
+      return response;
+    }
     if (error instanceof ApiRateLimitError) {
       return jsonError(error.message, 429);
     }

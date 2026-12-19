@@ -1028,4 +1028,104 @@ describe("H3 video prompt-assist API client", () => {
     expect(result.model).toBe("deepseek-chat");
     expect(result.preview).toBe("OK");
   });
+
+  it("redacts API keys inside SSE error frames and masks site-channel debug metadata", async () => {
+    const encoder = new TextEncoder();
+    const sseErrorStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({ error: { message: "Auth failed for sk-SecretLeak_99999 and custom-private-key" } })}\n\n`,
+          ),
+        );
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(sseErrorStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    );
+
+    const err = await generateH3VideoPrompt(
+      {
+        baseUrl: "https://private-relay.example.com/v1",
+        apiKey: "custom-private-key",
+        model: "deepseek-chat",
+        systemPrompt: "TOP_SECRET_SITE_PROMPT",
+      },
+      baseInput,
+      { stream: true },
+    ).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("[redacted]");
+    expect((err as Error).message).not.toMatch(/sk-SecretLeak_99999|custom-private-key/);
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: VALID_15S_UNIT } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const siteRes = await generateH3VideoPrompt(
+      {
+        baseUrl: "https://private-relay.example.com/v1",
+        apiKey: "custom-private-key",
+        model: "deepseek-chat",
+        systemPrompt: "TOP_SECRET_SITE_PROMPT",
+      },
+      baseInput,
+      { redactSiteDebug: true },
+    );
+    expect(siteRes.debug.endpointHost).toBe("site");
+    expect(siteRes.debug.systemPreview).not.toContain("TOP_SECRET_SITE_PROMPT");
+  });
+
+  it("prefers IPv4 addresses before IPv6 when pinning BYOK endpoints", async () => {
+    lookupAddresses.mockResolvedValue([
+      { address: "2606:4700:4700::1111", family: 6 },
+      { address: "1.1.1.1", family: 4 },
+    ]);
+    mockPinnedResponse(200, (stream) =>
+      stream.end(JSON.stringify({ choices: [{ message: { content: "OK" } }] })),
+    );
+
+    await testPromptAssistConnection(config, byok);
+    expect(requestHttps).toHaveBeenCalledWith(
+      expect.objectContaining({ hostname: "1.1.1.1" }),
+      expect.any(Function),
+    );
+  });
+
+  it("lints Chinese script stage as cn_storyboard and avoids false positives on < comparisons or paired quotes", async () => {
+    const cnScript = [
+      "[0-5s] 昏暗雨夜站台，3000K < 5600K 冷暖对比，女主低头看票。",
+      "[5-15s] 列车进站，女主微笑转身离开。",
+      "环境声场：细雨打在铁皮顶棚与远处列车鸣笛。",
+      "背景配乐：无",
+    ].join("\n");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: cnScript } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const res = await generateH3VideoPrompt(
+      { baseUrl: "https://api.deepseek.com", apiKey: "sk-test", model: "deepseek-chat", systemPrompt: "" },
+      { ...baseInput, stage: "script", format: "h3_official" },
+    );
+    expect(res.lint.issues.some((i) => i.id.startsWith("missing_headers"))).toBe(false);
+
+    const quotedPrompt = `"Crafted For Silence" flashes on screen before ending with title "Fin"`;
+    expect(cleanDirectorOutput(quotedPrompt)).toBe(quotedPrompt);
+
+    const lintWithComparison = lintH3DirectorPrompt(
+      VALID_15S_UNIT.replace("3200K warm neon", "3000K < 5600K warm neon"),
+      { seconds: 15, format: "h3_official", assetCounts: { images: 1, refVideos: 0, refAudios: 0 } },
+    );
+    expect(lintWithComparison.issues.some((i) => i.id === "invalid_angle_tags")).toBe(false);
+  });
 });

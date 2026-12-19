@@ -109,8 +109,11 @@ export function cleanDirectorOutput(raw: string): string {
     }
     const expectedClose = closingQuotes[text[0]];
     if (expectedClose && text.at(-1) === expectedClose) {
-      text = text.slice(1, -1).trim();
-      continue;
+      const inner = text.slice(1, -1);
+      if (!inner.includes(text[0]) && !inner.includes(expectedClose)) {
+        text = inner.trim();
+        continue;
+      }
     }
     break;
   }
@@ -565,7 +568,7 @@ export function lintH3DirectorPrompt(
     }
 
     // Non-protocol angle brackets check (includes official <cutoff> / <|cutoff|> tokens)
-    const rawTags = trimmed.match(/<[^>]+>/g) ?? [];
+    const rawTags = trimmed.match(/<[^<>\n]+>/g) ?? [];
     const invalidAngleTags = rawTags.filter(
       (tag) =>
         !/^<(?:Subject\s+\d+|\/?d|scenetrans|cutoff|\|cutoff\||Picture\s+\d+|Video\s+\d+|Audio\s+\d+)>$/i.test(

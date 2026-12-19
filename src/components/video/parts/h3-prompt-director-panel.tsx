@@ -269,6 +269,10 @@ export function H3PromptDirectorPanel({
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
   const draftEditSeqRef = useRef(0);
+  const latestPromptRef = useRef(prompt);
+  useEffect(() => {
+    latestPromptRef.current = prompt;
+  }, [prompt]);
 
   const adultModeEnabled = config.adultMode !== "off";
   const hasCustomSystemPrompt = Boolean(config.systemPrompt.trim());
@@ -427,6 +431,9 @@ export function H3PromptDirectorPanel({
       setAssistError("请先完整填写你自己的 API Base URL、模型名与 API Key");
       return;
     }
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     const reqId = ++requestSeqRef.current;
     setAssistLoading("test");
     try {
@@ -442,6 +449,7 @@ export function H3PromptDirectorPanel({
             omitTemperature: activeUserApi.omitTemperature,
           },
         }),
+        signal: controller.signal,
       });
       if (reqId !== requestSeqRef.current) return;
       const result = (await response.json().catch(() => ({}))) as {
@@ -455,11 +463,13 @@ export function H3PromptDirectorPanel({
       }
       setAssistNotice(`连接成功：${result.data.model}（${result.data.latencyMs}ms）`);
     } catch (err) {
-      if (reqId === requestSeqRef.current) {
-        setAssistError(err instanceof Error ? err.message : "网络异常，请重试");
-      }
+      if (controller.signal.aborted || reqId !== requestSeqRef.current) return;
+      setAssistError(err instanceof Error ? err.message : "网络异常，请重试");
     } finally {
-      if (reqId === requestSeqRef.current) setAssistLoading(null);
+      if (reqId === requestSeqRef.current) {
+        abortControllerRef.current = null;
+        setAssistLoading(null);
+      }
     }
   }
 
@@ -668,16 +678,7 @@ export function H3PromptDirectorPanel({
       };
 
       try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (reqId !== requestSeqRef.current) {
-            void reader.cancel().catch(() => undefined);
-            return;
-          }
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? "";
+        const processLines = (lines: string[]) => {
           for (const line of lines) {
             if (!line.trim()) {
               currentEvent = "message";
@@ -689,6 +690,24 @@ export function H3PromptDirectorPanel({
               handleEvent(currentEvent, line.slice(5).trim());
             }
           }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (reqId !== requestSeqRef.current) {
+            void reader.cancel().catch(() => undefined);
+            return;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+          processLines(lines);
+        }
+        const tail = decoder.decode();
+        if (tail) buffer += tail;
+        if (buffer.trim()) {
+          processLines(buffer.split(/\r?\n/));
         }
       } finally {
         reader.releaseLock();
@@ -749,8 +768,9 @@ export function H3PromptDirectorPanel({
       return;
     }
 
-    if (prompt.trim() && prompt !== data.prompt) {
-      pushUndo(prompt);
+    const currentLatestPrompt = latestPromptRef.current;
+    if (currentLatestPrompt.trim() && currentLatestPrompt !== data.prompt) {
+      pushUndo(currentLatestPrompt);
     }
     onChangePrompt(data.prompt);
     if (stage === "compile" && draftEditSeqRef.current === draftSeqAtStart) {

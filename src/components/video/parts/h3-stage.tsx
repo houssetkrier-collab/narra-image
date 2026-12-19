@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -23,6 +24,34 @@ type H3StageProps = {
   onDelete: () => void;
   onReuse: () => void;
 };
+
+function H3VideoPlayer({
+  initialSrc,
+  latestSrc,
+  posterUrl,
+}: {
+  initialSrc: string;
+  latestSrc: string;
+  posterUrl: string | null;
+}) {
+  // Keep src stable while background R2 persistence finishes so active playback isn't reset; fall back to latestSrc on error.
+  const [src, setSrc] = useState(initialSrc);
+
+  return (
+    <video
+      src={src}
+      poster={posterUrl ?? undefined}
+      controls
+      playsInline
+      onError={() => {
+        if (src !== latestSrc) {
+          setSrc(latestSrc);
+        }
+      }}
+      className="max-h-[58vh] w-full rounded-2xl border-[6px] border-white bg-black shadow-[0_18px_40px_rgba(84,52,29,0.18)]"
+    />
+  );
+}
 
 export function H3Stage({
   job,
@@ -192,13 +221,11 @@ export function H3Stage({
                   </button>
                 </div>
               ) : null}
-              <video
-                key={job.id + job.videoUrl}
-                src={job.videoUrl}
-                poster={job.posterUrl ?? undefined}
-                controls
-                playsInline
-                className="max-h-[58vh] w-full rounded-2xl border-[6px] border-white bg-black shadow-[0_18px_40px_rgba(84,52,29,0.18)]"
+              <H3VideoPlayer
+                key={job.id}
+                initialSrc={job.videoUrl}
+                latestSrc={job.videoUrl}
+                posterUrl={job.posterUrl}
               />
               {job.status === "done" && job.persistError && r2Configured ? (
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">

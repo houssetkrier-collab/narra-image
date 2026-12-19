@@ -1,11 +1,15 @@
 import { db } from "@/lib/db";
-import { H3ApiError, resolveH3MediaLocation } from "@/lib/h3-video/client";
+import { H3_MEDIA_DOWNLOAD_TIMEOUT_MS, H3ApiError, resolveH3MediaLocation } from "@/lib/h3-video/client";
 import { buildR2PublicUrl, getH3VideoConfig } from "@/lib/h3-video/config";
 import { getR2SignedMediaUrl } from "@/lib/h3-video/r2-storage";
 import { getCurrentUserRecord } from "@/lib/server/current-user";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function safeFilenameToken(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9._-]/g, "_") || "video";
+}
 
 export async function GET(
   request: Request,
@@ -41,7 +45,7 @@ export async function GET(
     try {
       const signed = await getR2SignedMediaUrl(config.r2, r2Key, {
         downloadFilename: download
-          ? `narra-h3-${job.h3JobId ?? job.id}.${kind === "poster" ? "webp" : "mp4"}`
+          ? `narra-h3-${safeFilenameToken(job.h3JobId ?? job.id)}.${kind === "poster" ? "webp" : "mp4"}`
           : undefined,
         expiresInSeconds: 3600,
       });
@@ -69,7 +73,10 @@ export async function GET(
       job.h3JobId,
       kind,
       download,
-      { range: request.headers.get("range") },
+      {
+        range: request.headers.get("range"),
+        timeoutMs: H3_MEDIA_DOWNLOAD_TIMEOUT_MS,
+      },
     );
     if ("redirectUrl" in resolved) {
       return new Response(null, {
@@ -89,7 +96,7 @@ export async function GET(
     if (download && resolved.response.status !== 416) {
       headers.set(
         "Content-Disposition",
-        `attachment; filename="narra-h3-${job.h3JobId}.${kind === "poster" ? "webp" : "mp4"}"`,
+        `attachment; filename="narra-h3-${safeFilenameToken(job.h3JobId)}.${kind === "poster" ? "webp" : "mp4"}"`,
       );
     }
     headers.set("Cache-Control", "private, no-store");

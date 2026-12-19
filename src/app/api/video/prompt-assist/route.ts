@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-import { filterAllowedH3Presets, getPresetByName, H3_DEFAULT_PRESETS } from "@/lib/h3-video/catalog";
+import {
+  filterAllowedH3Presets,
+  getPresetByName,
+  H3_DEFAULT_PRESETS,
+  resolveEquivalentPreset,
+} from "@/lib/h3-video/catalog";
 import { fetchH3Presets } from "@/lib/h3-video/client";
 import { getH3VideoConfig, type ResolvedPromptAssistConfig } from "@/lib/h3-video/config";
 import {
@@ -17,6 +22,8 @@ import {
   H3_MAX_VISION_DATA_URL_CHARS,
   H3_MAX_VISION_IMAGES,
 } from "@/lib/h3-video/prompt-assist-shared";
+import { isRiskEnforcementError } from "@/lib/risk/contracts";
+import { assertUserGenerationAllowed } from "@/lib/risk/engine";
 import { requireCurrentUserRecord } from "@/lib/server/current-user";
 import { getErrorMessage, jsonError, jsonOk, parseJsonBody } from "@/lib/server/http";
 
@@ -116,6 +123,8 @@ export async function POST(request: Request) {
   }
 
   try {
+    await assertUserGenerationAllowed(user.id);
+
     const isAdmin = user.role === "ADMIN";
     const config = await getH3VideoConfig();
     if (!config.enabled && !isAdmin) {
@@ -169,12 +178,17 @@ export async function POST(request: Request) {
       return jsonError("请输入画面想法或先填写一段提示词草稿", 400);
     }
 
-    const { presets: rawPresets } = await fetchH3Presets(config.baseUrl, config.cardCode).catch(() => ({
-      presets: H3_DEFAULT_PRESETS,
-      source: "fallback" as const,
-    }));
-    const allowed = filterAllowedH3Presets(rawPresets);
-    const preset = getPresetByName(allowed, body.modeName) ?? allowed[0] ?? H3_DEFAULT_PRESETS[0];
+    let preset = resolveEquivalentPreset(H3_DEFAULT_PRESETS, body.modeName);
+    if (!preset) {
+      const { presets: rawPresets } = await fetchH3Presets(config.baseUrl, config.cardCode).catch(() => ({
+        presets: H3_DEFAULT_PRESETS,
+        source: "fallback" as const,
+      }));
+      const allowed = filterAllowedH3Presets(rawPresets);
+      preset = getPresetByName(allowed, body.modeName) ?? allowed[0] ?? H3_DEFAULT_PRESETS[0];
+    }
+
+    const redactSiteDebug = !usingUserApi && !isAdmin;
 
     const assistInput = {
       idea: body.idea,
@@ -207,6 +221,14 @@ export async function POST(request: Request) {
     };
 
     if (body.stream) {
+      const streamAbort = new AbortController();
+      const onRequestAbort = () => streamAbort.abort(request.signal.reason ?? new Error("已停止生成"));
+      if (request.signal.aborted) {
+        streamAbort.abort(request.signal.reason ?? new Error("已停止生成"));
+      } else {
+        request.signal.addEventListener("abort", onRequestAbort, { once: true });
+      }
+
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           let closed = false;
@@ -221,6 +243,7 @@ export async function POST(request: Request) {
           const close = () => {
             if (closed) return;
             closed = true;
+            request.signal.removeEventListener("abort", onRequestAbort);
             try {
               controller.close();
             } catch {
@@ -231,8 +254,9 @@ export async function POST(request: Request) {
           try {
             const result = await generateH3VideoPrompt(activeConfig, assistInput, {
               enforcePublicHttps: usingUserApi,
+              redactSiteDebug,
               stream: true,
-              signal: request.signal,
+              signal: streamAbort.signal,
               onDelta: (text) => send("delta", { text }),
               onProgress: (progress) => send("progress", progress),
             });
@@ -249,7 +273,7 @@ export async function POST(request: Request) {
               debug: result.debug,
             });
           } catch (error) {
-            if (!request.signal.aborted) {
+            if (!streamAbort.signal.aborted) {
               const code =
                 error instanceof PromptAssistRefusalError ? "refusal" : "upstream_error";
               send("error", { error: getErrorMessage(error), code });
@@ -257,6 +281,10 @@ export async function POST(request: Request) {
           } finally {
             close();
           }
+        },
+        cancel() {
+          streamAbort.abort(new Error("客户端已取消连接"));
+          request.signal.removeEventListener("abort", onRequestAbort);
         },
       });
 
@@ -273,6 +301,7 @@ export async function POST(request: Request) {
 
     const result = await generateH3VideoPrompt(activeConfig, assistInput, {
       enforcePublicHttps: usingUserApi,
+      redactSiteDebug,
       stream: false,
       signal: request.signal,
     });
@@ -290,6 +319,13 @@ export async function POST(request: Request) {
       debug: result.debug,
     });
   } catch (error) {
+    if (isRiskEnforcementError(error)) {
+      const response = jsonError(error.message, error.status, error.code);
+      if (error.retryAfterSeconds !== null) {
+        response.headers.set("Retry-After", String(error.retryAfterSeconds));
+      }
+      return response;
+    }
     if (error instanceof PromptAssistRefusalError) {
       return jsonError(error.message, 422);
     }

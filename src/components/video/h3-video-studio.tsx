@@ -12,6 +12,7 @@ import {
   getPresetByName,
   H3_DEFAULT_PRESETS,
   H3_UPLOAD_MAX_BYTES,
+  resolveEquivalentPreset,
   type H3PresetInfo,
   type H3UploadKind,
   type H3VideoJobDTO,
@@ -56,6 +57,10 @@ export function H3VideoStudio({
     () => getPresetByName(presets, modeName) ?? defaultPreset,
     [presets, modeName, defaultPreset],
   );
+  const selectedPresetRef = useRef(selectedPreset);
+  useEffect(() => {
+    selectedPresetRef.current = selectedPreset;
+  }, [selectedPreset]);
 
   const [prompt, setPrompt] = useState("");
   const [seconds, setSeconds] = useState<number>(defaultPreset.defaultSeconds || 8);
@@ -301,33 +306,41 @@ export function H3VideoStudio({
     }
 
     setUploadingKind(target);
+    let uploadedCount = 0;
     try {
-      const uploadedItems: UploadedAssetItem[] = [];
       for (const file of candidates) {
         const item = await uploadFile(file, uploadKind);
         if (!isMountedRef.current) return;
-        uploadedItems.push(item);
-      }
-      if (target === "image") {
-        uploadedItems.forEach((item, index) => {
-          const previewUrl = URL.createObjectURL(candidates[index]);
+        uploadedCount += 1;
+
+        if (target === "image") {
+          const previewUrl = URL.createObjectURL(file);
           objectUrlsRef.current.add(previewUrl);
           item.previewUrl = previewUrl;
-          item.file = candidates[index];
+          item.file = file;
           item.role = "character";
-        });
-        setImages((prev) => [...prev, ...uploadedItems]);
-      } else if (target === "video") {
-        setRefVideos((prev) => [...prev, ...uploadedItems]);
-      } else if (target === "sourceVideo") {
-        setSourceVideo(uploadedItems[0]);
-      } else {
-        setRefAudios((prev) => [...prev, ...uploadedItems]);
+          const cap = selectedPresetRef.current.maxImages;
+          setImages((prev) => {
+            if (prev.length >= cap) {
+              revokePreviewUrl(previewUrl);
+              return prev;
+            }
+            return [...prev, item];
+          });
+        } else if (target === "video") {
+          const cap = selectedPresetRef.current.maxRefVideos;
+          setRefVideos((prev) => (prev.length >= cap ? prev : [...prev, item]));
+        } else if (target === "sourceVideo") {
+          setSourceVideo(item);
+        } else {
+          const cap = selectedPresetRef.current.maxRefAudios;
+          setRefAudios((prev) => (prev.length >= cap ? prev : [...prev, item]));
+        }
       }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : target === "sourceVideo" ? "视频上传失败" : "素材上传失败",
-      );
+      const baseMsg =
+        err instanceof Error ? err.message : target === "sourceVideo" ? "视频上传失败" : "素材上传失败";
+      setError(uploadedCount > 0 ? `已保留前 ${uploadedCount} 个成功上传的素材；后续失败：${baseMsg}` : baseMsg);
     } finally {
       setUploadingKind(null);
     }
@@ -460,6 +473,8 @@ export function H3VideoStudio({
       }
       setJobs((prev) => prev.map((item) => (item.id === jobId ? result.data!.job : item)));
       setQuota(result.data.quota);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "网络异常，取消任务失败");
     } finally {
       setBusyJobId(null);
     }
@@ -478,32 +493,51 @@ export function H3VideoStudio({
         setError(result.error || "删除任务失败");
         return;
       }
-      setJobs((prev) => {
-        const remaining = prev.filter((item) => item.id !== jobId);
-        if (selectedId === jobId) {
-          setSelectedId(remaining[0]?.id ?? null);
-        }
-        return remaining;
-      });
+      setJobs((prev) => prev.filter((item) => item.id !== jobId));
+      setSelectedId((prev) => (prev === jobId ? null : prev));
       setQuota(result.data.quota);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "网络异常，删除任务失败");
     } finally {
       setBusyJobId(null);
     }
   }
 
   function handleReuseJob(job: H3VideoJobDTO) {
-    handleSelectMode(job.modeName);
+    const matchedPreset = resolveEquivalentPreset(presets, job.modeName);
+    if (matchedPreset) {
+      handleSelectMode(matchedPreset.name);
+      if (job.seconds && matchedPreset.durations.includes(job.seconds)) {
+        setSeconds(job.seconds);
+      }
+      if (
+        job.width &&
+        job.height &&
+        (matchedPreset.family === "direct" || matchedPreset.family === "template")
+      ) {
+        setWidth(job.width);
+        setHeight(job.height);
+      }
+      if (matchedPreset.family === "direct") {
+        if (job.samplerSteps === 8 || job.samplerSteps === 20) {
+          setSamplerSteps(job.samplerSteps);
+        }
+        if (typeof job.interpolate === "boolean") {
+          setInterpolate(job.interpolate);
+        }
+      }
+    }
     if (job.prompt) setPrompt(job.prompt);
-    if (job.seconds) setSeconds(job.seconds);
-    if (job.width && job.height) {
-      setWidth(job.width);
-      setHeight(job.height);
-    }
-    if (job.samplerSteps === 8 || job.samplerSteps === 20) {
-      setSamplerSteps(job.samplerSteps);
-    }
-    if (typeof job.interpolate === "boolean") {
-      setInterpolate(job.interpolate);
+
+    const hasPrevAssets =
+      job.assetSummary.images > 0 ||
+      job.assetSummary.refVideos > 0 ||
+      job.assetSummary.refAudios > 0 ||
+      job.assetSummary.hasSourceVideo;
+    if (!matchedPreset) {
+      setError(`原任务档位「${job.modeLabel}」当前已下线，已复用提示词，请手动确认出片规格`);
+    } else if (hasPrevAssets) {
+      setError("已复用原任务提示词与规格；原参考图片/音视频需重新上传后再提交");
     }
     promptRef.current?.focus();
   }

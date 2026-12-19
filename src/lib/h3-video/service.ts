@@ -26,7 +26,9 @@ import {
   getH3Job,
   getH3JobByRequestId,
   H3_MAX_VIDEO_DOWNLOAD_BYTES,
+  H3_UPSTREAM_JOB_STATUSES,
   H3ApiError,
+  normalizeH3JobId,
   openH3MediaStream,
   type H3UpstreamJob,
 } from "./client";
@@ -36,10 +38,12 @@ import {
   type ResolvedH3VideoConfig,
   type ResolvedR2Config,
 } from "./config";
-import { getVideoQuota, releaseVideoQuotaReservation, reserveVideoQuota } from "./quota";
+import { ACTIVE_STATUSES, getVideoQuota, releaseVideoQuotaReservation, reserveVideoQuota } from "./quota";
 import { deleteR2Objects, persistH3MediaStreamToR2 } from "./r2-storage";
 
 const PERSIST_ERROR_COOLDOWN_MS = 5 * 60 * 1000;
+const PERSISTING_STALE_MS = 10 * 60 * 1000;
+const SUBMITTING_HARD_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const PERSISTING_PROGRESS_TEXT = "正在后台转存到云端永久存储…";
 
 function canAutoRetryPersist(job: H3VideoJob, now = Date.now(), force = false): boolean {
@@ -200,8 +204,8 @@ async function runPersistCompletedJobToR2(
       posterContentType: posterData?.contentType,
     });
 
-    await db.h3VideoJob.update({
-      where: { id: job.id },
+    const updated = await db.h3VideoJob.updateMany({
+      where: { id: job.id, status: "persisting" },
       data: {
         status: "done",
         progressText: "已完成（已持久保存）",
@@ -213,18 +217,28 @@ async function runPersistCompletedJobToR2(
         persistError: null,
       },
     });
+    if (updated.count === 0) {
+      await deleteR2Objects(config.r2, [stored.r2VideoKey, stored.r2PosterKey]).catch(() => undefined);
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : "R2 转存失败";
     // 转存失败不阻塞播放/下载（先保留 H3 3天云端访问），并记录错误供下次自动重试
-    await db.h3VideoJob.update({
-      where: { id: job.id },
-      data: {
-        status: "done",
-        progressText: "已完成",
-        storageBackend: "upstream",
-        persistError: message.slice(0, 300),
-      },
-    });
+    await db.h3VideoJob
+      .updateMany({
+        where: { id: job.id, status: "persisting" },
+        data: {
+          status: "done",
+          progressText: "已完成",
+          storageBackend: "upstream",
+          persistError: message.slice(0, 300),
+        },
+      })
+      .catch((updateError) => {
+        console.error("[h3-video] Failed to record persist error", {
+          jobId: job.id,
+          error: updateError instanceof Error ? updateError.message : String(updateError),
+        });
+      });
   }
 }
 
@@ -233,6 +247,10 @@ async function applyUpstreamSnapshot(
   upstream: H3UpstreamJob,
   config: ResolvedH3VideoConfig,
 ): Promise<H3VideoJob> {
+  const normalizedH3JobId = normalizeH3JobId(upstream.id);
+  if (!H3_UPSTREAM_JOB_STATUSES.has(upstream.status)) {
+    throw new H3ApiError(502, "invalid_job_status", `H3 返回了未知任务状态：${String(upstream.status)}`);
+  }
   const isTerminalFailure = upstream.status === "failed" || upstream.status === "cancelled";
   const nextStorageBackend =
     job.r2VideoKey
@@ -244,7 +262,7 @@ async function applyUpstreamSnapshot(
   const update = {
     where: { id: job.id, status: job.status, updatedAt: job.updatedAt },
     data: {
-      h3JobId: upstream.id,
+      h3JobId: normalizedH3JobId,
       status: upstream.status,
       progressText: upstream.progress || (upstream.status === "done" ? "已完成" : ""),
       errorMessage: upstream.error || null,
@@ -286,7 +304,7 @@ export async function syncH3VideoJobRecord(
   if (!config.cardCode) return job;
 
   // 若先前在 persisting 卡住超过 10 分钟（例如容器重启），重置回 done 以便重拾
-  if (job.status === "persisting" && Date.now() - job.updatedAt.getTime() > 10 * 60 * 1000) {
+  if (job.status === "persisting" && Date.now() - job.updatedAt.getTime() > PERSISTING_STALE_MS) {
     const [resetJob] = await db.h3VideoJob.updateManyAndReturn({
       where: { id: job.id, status: "persisting", updatedAt: job.updatedAt },
       data: { status: "done" },
@@ -353,6 +371,33 @@ export async function syncH3VideoJobRecord(
                 },
         });
         if (row && job.status !== "done") await releaseVideoQuotaReservation(job.id, new Date(), tx);
+        return row;
+      });
+      return updated ?? (await db.h3VideoJob.findUnique({ where: { id: job.id } })) ?? job;
+    }
+
+    console.error("[h3-video] syncH3VideoJobRecord failed", {
+      jobId: job.id,
+      h3JobId: job.h3JobId,
+      status: job.status,
+      error: error instanceof Error ? error.message : String(error),
+    });
+
+    if (
+      job.status === "submitting" &&
+      job.h3JobId == null &&
+      Date.now() - job.createdAt.getTime() > SUBMITTING_HARD_TIMEOUT_MS
+    ) {
+      const updated = await db.$transaction(async (tx) => {
+        const [row] = await tx.h3VideoJob.updateManyAndReturn({
+          where: { id: job.id, status: "submitting", updatedAt: job.updatedAt },
+          data: {
+            status: "failed",
+            errorMessage: "任务提交长期无法同步上游状态，已自动退回次数",
+            finishedAt: new Date(),
+          },
+        });
+        if (row) await releaseVideoQuotaReservation(job.id, new Date(), tx);
         return row;
       });
       return updated ?? (await db.h3VideoJob.findUnique({ where: { id: job.id } })) ?? job;
@@ -432,16 +477,18 @@ export async function submitH3VideoJob(input: {
     ));
   } catch (error) {
     if (error instanceof H3ApiError && error.status >= 400 && error.status < 500) {
-      // H3 明确拒单（包括 429 too_many_jobs / 403 card_exhausted / 400 参数错误），未扣卡密次数 → 立刻退回站点次数
-      await db.h3VideoJob.update({
-        where: { id: createdJob.id },
-        data: {
-          status: "failed",
-          errorMessage: error.message,
-          finishedAt: new Date(),
-        },
+      // H3 明确拒单（包括 429 too_many_jobs / 403 card_exhausted / 400 参数错误），未扣卡密次数 → 原子标记失败并退回站点次数
+      await db.$transaction(async (tx) => {
+        const [row] = await tx.h3VideoJob.updateManyAndReturn({
+          where: { id: createdJob.id, status: "submitting" },
+          data: {
+            status: "failed",
+            errorMessage: error.message,
+            finishedAt: new Date(),
+          },
+        });
+        if (row) await releaseVideoQuotaReservation(createdJob.id, new Date(), tx);
       });
-      await releaseVideoQuotaReservation(createdJob.id);
       throw error;
     }
 
@@ -450,33 +497,40 @@ export async function submitH3VideoJob(input: {
     try {
       recovered = await getH3JobByRequestId(config.baseUrl, config.cardCode, clientRequestId);
     } catch {
-      const updated = await db.h3VideoJob.update({
-        where: { id: createdJob.id },
+      const [updated] = await db.h3VideoJob.updateManyAndReturn({
+        where: { id: createdJob.id, status: "submitting" },
         data: { progressText: "网络波动，正在确认上游排队状态…" },
       });
+      const current = updated ?? (await db.h3VideoJob.findUnique({ where: { id: createdJob.id } })) ?? createdJob;
       return {
-        job: serializeH3VideoJob(updated, config.r2),
+        job: serializeH3VideoJob(current, config.r2),
         quota,
       };
     }
 
     if (recovered === null) {
-      await db.h3VideoJob.update({
-        where: { id: createdJob.id },
-        data: {
-          status: "failed",
-          errorMessage: error instanceof Error ? error.message : "提交到 H3 失败，已自动退回次数",
-          finishedAt: new Date(),
-        },
+      await db.$transaction(async (tx) => {
+        const [row] = await tx.h3VideoJob.updateManyAndReturn({
+          where: { id: createdJob.id, status: "submitting" },
+          data: {
+            status: "failed",
+            errorMessage: error instanceof Error ? error.message : "提交到 H3 失败，已自动退回次数",
+            finishedAt: new Date(),
+          },
+        });
+        if (row) await releaseVideoQuotaReservation(createdJob.id, new Date(), tx);
       });
-      await releaseVideoQuotaReservation(createdJob.id);
       throw error;
     }
     upstream = recovered;
   }
 
   const updated = await applyUpstreamSnapshot(createdJob, upstream, config);
-  return { job: serializeH3VideoJob(updated, config.r2), quota };
+  const finalQuota =
+    updated.status === "failed" || updated.status === "cancelled"
+      ? await getVideoQuota(input.userId)
+      : quota;
+  return { job: serializeH3VideoJob(updated, config.r2), quota: finalQuota };
 }
 
 export async function listUserH3VideoJobs(userId: string): Promise<{
@@ -491,14 +545,16 @@ export async function listUserH3VideoJobs(userId: string): Promise<{
     take: 40,
   });
 
-  // 同步当前活跃或待转存 R2 的任务（最多并发 3 条，防止首屏卡顿）
+  // 同步当前活跃、超时卡住的 persisting 或待转存 R2 的任务（最多并发 3 条，防止首屏卡顿）
+  const now = Date.now();
   const toSync = rows
     .filter(
       (job) =>
         job.status === "submitting" ||
         job.status === "pending" ||
         job.status === "running" ||
-        (job.status === "done" && !job.r2VideoKey && job.hasUpstreamVideo && Boolean(config.r2) && canAutoRetryPersist(job)),
+        (job.status === "persisting" && now - job.updatedAt.getTime() > PERSISTING_STALE_MS) ||
+        (job.status === "done" && !job.r2VideoKey && job.hasUpstreamVideo && Boolean(config.r2) && canAutoRetryPersist(job, now)),
     )
     .slice(0, 3);
 
@@ -588,21 +644,33 @@ export async function deleteUserH3VideoJob(
   userId: string,
   isAdmin: boolean,
 ): Promise<{ quota: VideoQuotaSummary }> {
-  const row = await db.h3VideoJob.findUnique({ where: { id: jobId } });
-  if (!row || (row.userId !== userId && !isAdmin)) {
-    throw new Error("任务不存在");
-  }
-  if (row.status === "submitting" || row.status === "pending" || row.status === "running" || row.status === "persisting") {
-    throw new Error("进行中或排队中的任务无法直接删除，请先取消排队或等待完成");
-  }
+  const deletedRow = await db.$transaction(async (tx) => {
+    const row = await tx.h3VideoJob.findUnique({ where: { id: jobId } });
+    if (!row || (row.userId !== userId && !isAdmin)) {
+      throw new Error("任务不存在");
+    }
+    if ((ACTIVE_STATUSES as readonly string[]).includes(row.status)) {
+      throw new Error("进行中或排队中的任务无法直接删除，请先取消排队或等待完成");
+    }
+    const deleted = await tx.h3VideoJob.deleteMany({
+      where: {
+        id: row.id,
+        status: { notIn: [...ACTIVE_STATUSES] },
+        updatedAt: row.updatedAt,
+      },
+    });
+    if (deleted.count === 0) {
+      throw new Error("任务状态正在更新，请稍后再试");
+    }
+    return row;
+  });
 
   const config = await getH3VideoConfig();
-  if (row.h3JobId != null && config.cardCode) {
-    await deleteH3Job(config.baseUrl, config.cardCode, row.h3JobId).catch(() => undefined);
+  if (deletedRow.h3JobId != null && config.cardCode) {
+    await deleteH3Job(config.baseUrl, config.cardCode, deletedRow.h3JobId).catch(() => undefined);
   }
-  if (config.r2 && (row.r2VideoKey || row.r2PosterKey)) {
-    await deleteR2Objects(config.r2, [row.r2VideoKey, row.r2PosterKey]);
+  if (config.r2 && (deletedRow.r2VideoKey || deletedRow.r2PosterKey)) {
+    await deleteR2Objects(config.r2, [deletedRow.r2VideoKey, deletedRow.r2PosterKey]);
   }
-  await db.h3VideoJob.delete({ where: { id: row.id } });
   return { quota: await getVideoQuota(userId) };
 }
