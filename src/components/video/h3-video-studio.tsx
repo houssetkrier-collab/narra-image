@@ -20,6 +20,7 @@ import {
 } from "@/lib/h3-video/catalog";
 
 import { H3Composer, type UploadedAssetItem } from "./parts/h3-composer";
+import { H3GuideDrawer } from "./parts/h3-guide-drawer";
 import { H3HistoryRail } from "./parts/h3-history-rail";
 import { H3Stage } from "./parts/h3-stage";
 
@@ -82,6 +83,7 @@ export function H3VideoStudio({
   const [submitting, setSubmitting] = useState(false);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const turnstileWidgetRef = useRef<TurnstileWidgetHandle>(null);
@@ -605,6 +607,7 @@ export function H3VideoStudio({
           error={error}
           onDismissError={() => setError(null)}
           onSubmit={handleSubmit}
+          onOpenGuide={() => setGuideOpen(true)}
           turnstileSlot={
             needsTurnstile && turnstile?.siteKey ? (
               <TurnstileWidget
@@ -634,6 +637,7 @@ export function H3VideoStudio({
           onReuse={() => {
             if (selectedJob) handleReuseJob(selectedJob);
           }}
+          onOpenGuide={() => setGuideOpen(true)}
         />
       </div>
 
@@ -641,6 +645,18 @@ export function H3VideoStudio({
         jobs={jobs}
         selectedId={selectedJob?.id ?? null}
         onSelect={setSelectedId}
+      />
+
+      <H3GuideDrawer
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        quota={quota}
+        selectedPreset={selectedPreset}
+        currentPrompt={prompt}
+        onApplyTemplate={(text) => {
+          setPrompt(text);
+          promptRef.current?.focus();
+        }}
       />
     </div>
   );

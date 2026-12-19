@@ -2,6 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element */
 import {
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Cloud,
@@ -83,6 +84,7 @@ type H3ComposerProps = {
   error: string | null;
   onDismissError: () => void;
   onSubmit: () => void;
+  onOpenGuide?: () => void;
   turnstileSlot?: ReactNode;
 };
 
@@ -114,6 +116,7 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
       error,
       onDismissError,
       onSubmit,
+      onOpenGuide,
       turnstileSlot,
     } = props;
 
@@ -201,8 +204,18 @@ export const H3Composer = forwardRef<HTMLTextAreaElement, H3ComposerProps>(
         </div>
 
         {/* 15 秒 + 30 秒四档精选网格 */}
-        <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-[var(--ink-soft)]">
+        <div className="mb-1.5 flex items-center justify-between gap-2 text-xs font-semibold text-[var(--ink-soft)]">
           <span>选择出片规格（15s 高清 / 30s 长片）</span>
+          {onOpenGuide ? (
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#e3c3a1] bg-[#fff3e4] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition hover:border-[var(--accent)] hover:bg-[#ffe8cf]"
+            >
+              <BookOpen className="size-3" />
+              写词教程
+            </button>
+          ) : null}
         </div>
         <div className="mb-3 grid grid-cols-2 gap-2">
           {presets.map((preset) => {

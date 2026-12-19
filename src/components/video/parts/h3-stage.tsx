@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   AlertTriangle,
   Ban,
+  BookOpen,
   Cloud,
   Download,
   Film,
@@ -23,6 +24,7 @@ type H3StageProps = {
   onCancel: () => void;
   onDelete: () => void;
   onReuse: () => void;
+  onOpenGuide?: () => void;
 };
 
 function H3VideoPlayer({
@@ -61,6 +63,7 @@ export function H3Stage({
   onCancel,
   onDelete,
   onReuse,
+  onOpenGuide,
 }: H3StageProps) {
   if (!job) {
     return (
@@ -73,6 +76,16 @@ export function H3Stage({
           <p className="text-xs leading-relaxed">
             精选 15 秒高清（768P）与 30 秒完整短片（横/竖屏），支持最多 9 张参考图与参考音视频、原生声音与中文对白，单次消耗 1 次独立视频额度。
           </p>
+          {onOpenGuide ? (
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-[#e3c3a1] bg-white/90 px-4 py-1.5 text-xs font-semibold text-[var(--accent)] shadow-2xs transition hover:border-[var(--accent)] hover:bg-[#fff3e4]"
+            >
+              <BookOpen className="size-3.5" />
+              写词教程（请走模板，别直接写大白话）
+            </button>
+          ) : null}
         </div>
       </div>
     );
