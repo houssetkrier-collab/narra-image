@@ -56,6 +56,7 @@ next-env.d.ts
 .claude/context-summary-*.md
 
 # Local backups, logs and credential material
+direct-image-relay/wrangler.toml
 backups/
 *.dump
 *.log

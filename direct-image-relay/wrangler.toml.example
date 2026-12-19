@@ -1,0 +1,18 @@
+name = "narra-direct-image"
+main = "worker.mjs"
+# Copy this file to wrangler.toml locally and fill in your Cloudflare account ID and domains.
+# Do not commit wrangler.toml with private account IDs or production domains.
+# account_id = "<your-cloudflare-account-id>"
+compatibility_date = "2026-11-20"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "direct.example.com", custom_domain = true }]
+
+[vars]
+SITE_ORIGIN = "https://draw.example.com"
+# Optional alternate site origin (must match APP_ALTERNATE_ORIGIN if configured)
+SITE_ALTERNATE_ORIGIN = "https://alternate.example.com"
+CONTROL_URL = "https://draw.example.com/api/internal/direct-image"
+
+[observability]
+enabled = false

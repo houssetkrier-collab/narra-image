@@ -217,7 +217,7 @@ func TestPersistImageFromURLProductionDatabaseStorage(t *testing.T) {
 	}))
 	defer server.Close()
 	storage := &Storage{cfg: Config{NodeEnv: "production", EnableDatabaseImageStorage: true}}
-	persisted, err := storage.PersistImageFromURL(context.Background(), "user-1", server.URL+"/temporary.png", server.Client())
+	persisted, err := storage.PersistImageFromURL(context.Background(), "user-1", server.URL+"/temporary.png", server.Client(), "png")
 	if err != nil {
 		t.Fatal(err)
 	}

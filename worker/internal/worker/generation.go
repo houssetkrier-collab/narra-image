@@ -151,14 +151,10 @@ func generateWithImageEdit(ctx context.Context, job GenerationJob, provider Prov
 		"prompt": job.Prompt,
 		"size":   job.Size,
 	}
-	if job.Quality != "" && job.Quality != "auto" {
-		fields["quality"] = job.Quality
-	}
-	if job.OutputFormat != "" && job.OutputFormat != "png" {
-		fields["output_format"] = job.OutputFormat
-		if job.OutputCompression.Valid {
-			fields["output_compression"] = strconv.Itoa(int(job.OutputCompression.Int32))
-		}
+	options := make(map[string]any)
+	addOutputOptions(options, job)
+	for key, value := range options {
+		fields[key] = fmt.Sprint(value)
 	}
 	for key, value := range fields {
 		if err := writer.WriteField(key, value); err != nil {
@@ -166,8 +162,12 @@ func generateWithImageEdit(ctx context.Context, job GenerationJob, provider Prov
 		}
 	}
 
+	imageField := "image"
+	if strings.HasPrefix(strings.ToLower(job.Model), "gpt-image-") {
+		imageField = "image[]"
+	}
 	for index, image := range sourceImages {
-		part, err := createImageFormFile(writer, "image", image, index)
+		part, err := createImageFormFile(writer, imageField, image, index)
 		if err != nil {
 			return imagePayload{}, err
 		}
@@ -371,6 +371,11 @@ func normalizeGeneratedImage(ctx context.Context, storage *Storage, job Generati
 		if dimensions == nil {
 			dimensions = readImageDimensions(data)
 		}
+		if outputFormat(job) == "gif" {
+			if err := validateAnimatedGIF(data); err != nil {
+				return GeneratedImage{}, ResultPersistError{Cause: err}
+			}
+		}
 		persisted, err := storage.PersistImage(ctx, job.UserID, data, outputFormat(job), mimeTypeFromOutputFormat(job))
 		if err != nil {
 			return GeneratedImage{}, ResultPersistError{Cause: err}
@@ -385,6 +390,7 @@ func normalizeGeneratedImage(ctx context.Context, storage *Storage, job Generati
 			job.UserID,
 			rawURL,
 			providerHTTPClient(job.ProviderMode != "CUSTOM"),
+			outputFormat(job),
 		)
 		if err != nil {
 			return GeneratedImage{}, ResultPersistError{Cause: err}
@@ -421,7 +427,10 @@ func generatedImageRecord(persisted PersistedMedia, dimensions *ImageDimensions)
 func addOutputOptions(target map[string]any, job GenerationJob) {
 	if job.OutputFormat != "" && job.OutputFormat != "png" {
 		target["output_format"] = job.OutputFormat
-		if job.OutputCompression.Valid {
+		if job.OutputFormat == "gif" {
+			target["frame_count"] = 3
+			target["frame_duration_ms"] = 250
+		} else if job.OutputCompression.Valid {
 			target["output_compression"] = job.OutputCompression.Int32
 		}
 	}
@@ -655,6 +664,8 @@ func mimeTypeFromOutputFormat(job GenerationJob) string {
 		return "image/jpeg"
 	case "webp":
 		return "image/webp"
+	case "gif":
+		return "image/gif"
 	default:
 		return "image/png"
 	}

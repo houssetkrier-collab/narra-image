@@ -160,6 +160,7 @@ func (s *Storage) PersistImageFromURL(
 	userID string,
 	rawURL string,
 	client *http.Client,
+	expectedFormat string,
 ) (PersistedRemoteImage, error) {
 	managed, err := s.resolveManagedImage(ctx, rawURL)
 	if err != nil {
@@ -176,6 +177,12 @@ func (s *Storage) PersistImageFromURL(
 		return PersistedRemoteImage{}, err
 	}
 
+	if expectedFormat == "gif" {
+		if err := validateAnimatedGIF(image.Data); err != nil {
+			return PersistedRemoteImage{}, err
+		}
+		image.MimeType = "image/gif"
+	}
 	persisted, err := s.PersistImage(ctx, userID, image.Data, extensionFromMime(image.MimeType), image.MimeType)
 	if err != nil {
 		return PersistedRemoteImage{}, err

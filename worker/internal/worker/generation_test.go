@@ -116,7 +116,7 @@ func TestGenerateWithImageEditOmitsResponseFormat(t *testing.T) {
 				t.Fatalf("read multipart part: %v", err)
 			}
 			if part.FormName() != "response_format" {
-				if part.FormName() == "image" {
+				if part.FormName() == "image[]" {
 					imageContentType = part.Header.Get("Content-Type")
 				}
 				continue
