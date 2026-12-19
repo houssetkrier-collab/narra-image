@@ -33,27 +33,34 @@ function firstString(...values: Array<FormDataEntryValue | null>) {
   return null;
 }
 
-function getReferenceImages(formData: FormData) {
-  const entries = [
-    ...formData.getAll("referenceImages"),
-    ...formData.getAll("images"),
-    ...formData.getAll("image"),
-  ];
+type ReferencePosition = { kind: "file" | "url"; index: number };
 
-  return entries.filter((entry): entry is File => entry instanceof File && entry.size > 0);
+function readReferences(form: FormData) {
+  const images: File[] = [];
+  const imageUrls: string[] = [];
+  const referenceOrder: ReferencePosition[] = [];
+  // FormData retains the drag order, including interleaved uploads and saved images.
+  for (const [key, entry] of form) {
+    if (key === "referenceImageUrls" && typeof entry === "string" && entry.trim()) {
+      referenceOrder.push({ kind: "url", index: imageUrls.length });
+      imageUrls.push(entry);
+    } else if (["referenceImages", "images", "image"].includes(key) && entry instanceof File && entry.size) {
+      referenceOrder.push({ kind: "file", index: images.length });
+      images.push(entry);
+    }
+  }
+  return { images, imageUrls, referenceOrder };
 }
 
-function getReferenceImageUrls(formData: FormData): string[] {
-  return formData
-    .getAll("referenceImageUrls")
-    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+export function orderReferences<T>(order: ReferencePosition[] | undefined, files: T[], urls: T[]): T[] {
+  if (!order) return [...files, ...urls];
+  return order.map(({ kind, index }) => kind === "file" ? files[index] : urls[index]);
 }
 
 export async function parseGenerateRequest(request: Request | FormData) {
   const parseFormData = (formData: FormData) => {
     if (formData.has("canvasRun")) throw new CanvasContractError("CANVAS_RUN_OPT_IN_REQUIRED");
-    const images = getReferenceImages(formData);
-    const imageUrls = getReferenceImageUrls(formData);
+    const { images, imageUrls, referenceOrder } = readReferences(formData);
 
     if (images.length === 0 && imageUrls.length === 0) {
       throw new Error("请先上传参考图");
@@ -121,6 +128,7 @@ export async function parseGenerateRequest(request: Request | FormData) {
       image: images[0] ?? null,
       imageUrls,
       images,
+      referenceOrder,
       replaceGenerationId: toNullableString(formData.get("replaceGenerationId")) || undefined,
       turnstileToken: toNullableString(formData.get("turnstileToken")) || undefined,
     };
@@ -150,6 +158,7 @@ export async function parseGenerateRequest(request: Request | FormData) {
       conversationId: undefined,
       image: null,
       images: [] as File[],
+      referenceOrder: undefined,
       imageUrls: [] as string[],
       replaceGenerationId: undefined,
       turnstileToken: input.turnstileToken,
@@ -179,6 +188,7 @@ export async function parseGenerateRequest(request: Request | FormData) {
     image: null,
     imageUrls: [] as string[],
     images: [],
+    referenceOrder: undefined,
     replaceGenerationId:
       typeof json.replaceGenerationId === "string" && json.replaceGenerationId.trim()
         ? json.replaceGenerationId.trim()

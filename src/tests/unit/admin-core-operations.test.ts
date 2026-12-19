@@ -42,6 +42,13 @@ vi.mock("@/lib/server/current-user", () => ({
   requireAdminRecord: mockRequireAdminRecord,
 }));
 
+vi.mock("@/lib/generation/daily-image-quota", () => ({
+  getImageQuota: vi.fn(async () => ({ dateKey: "2026-11-28", checkedIn: false, dailyRemaining: 0, permanentRemaining: 0 })),
+}));
+vi.mock("@/lib/h3-video/quota", () => ({
+  getVideoQuota: vi.fn(async () => ({ dailyRemaining: 0, permanentRemaining: 0, totalRemaining: 0 })),
+}));
+
 vi.mock("@/lib/server/admin-overview", () => ({
   getAdminShellSummary: mockGetAdminShellSummary,
 }));

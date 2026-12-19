@@ -53,6 +53,8 @@ export function isGenerationItem(value: unknown): value is GenerationItem {
     && isString(value.providerMode) && ["built_in", "custom"].includes(value.providerMode)
     && isString(value.generationType) && ["text_to_image", "image_to_image", "text_to_video", "image_to_video"].includes(value.generationType)
     && isNumber(value.count) && Number.isInteger(value.count) && value.count > 0
+    && (value.localOutputCount == null || (isNumber(value.localOutputCount)
+      && Number.isInteger(value.localOutputCount) && value.localOutputCount >= 0 && value.localOutputCount <= value.count))
     && isNumber(value.creditsSpent)
     && isString(value.prompt) && isString(value.model) && isString(value.size)
     && Array.isArray(value.images) && value.images.every(isImage)

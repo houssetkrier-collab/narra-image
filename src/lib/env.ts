@@ -175,6 +175,8 @@ const envSchema = z.object({
     appUrlSchema.optional(),
   ),
   APP_ALTERNATE_ORIGIN: optionalString(),
+  DIRECT_IMAGE_RELAY_URL: optionalString(),
+  DIRECT_IMAGE_RELAY_SECRET: optionalString(),
   AUTH_SECRET: z.string().trim().min(10, "AUTH_SECRET 至少需要 10 位"),
   DATABASE_URL: databaseUrlSchema,
   BOOTSTRAP_ADMIN_EMAIL: z.string().email().optional().or(z.literal("")),
@@ -308,6 +310,18 @@ export function getEnv() {
   }
 
   return cachedEnv;
+}
+
+// Origin projection also runs when no database or session is configured.
+export function getOriginDefaults() {
+  return {
+    APP_URL: process.env.APP_URL || DEFAULT_APP_URL,
+    APP_ALTERNATE_ORIGIN: process.env.APP_ALTERNATE_ORIGIN,
+  };
+}
+
+export function getAuditToken() {
+  return process.env.NARRA_AUDIT_TOKEN?.trim();
 }
 
 // Optional image readers can retain their legacy path without constructing a

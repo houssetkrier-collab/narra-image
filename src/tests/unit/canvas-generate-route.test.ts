@@ -10,10 +10,15 @@ const mocks = vi.hoisted(() => ({
   provider: vi.fn(), providerById: vi.fn(), decrypt: vi.fn(), encrypt: vi.fn(), savedProvider: vi.fn(), publicUrl: vi.fn(), persist: vi.fn(), refund: vi.fn(),
   transaction: vi.fn(), findRun: vi.fn(), findJob: vi.fn(), readAssets: vi.fn(), readImages: vi.fn(),
   imageQuery: vi.fn(), sourceAliases: vi.fn(),
-  createJob: vi.fn(), charge: vi.fn(), conversation: vi.fn(), detachJob: vi.fn(), updateConversation: vi.fn(),
+  createJob: vi.fn(), reserveQuota: vi.fn(), conversation: vi.fn(), detachJob: vi.fn(), updateConversation: vi.fn(),
 }));
 
+const riskGate = vi.hoisted(() => ({ user: vi.fn(), state: vi.fn(), session: vi.fn() }));
+
+vi.mock("@/lib/auth/session", () => ({ readSession: riskGate.session }));
+
 vi.mock("@/lib/db", () => ({ db: {
+    user: { findUnique: riskGate.user }, userRiskState: { findUnique: riskGate.state },
   $transaction: mocks.transaction,
   $queryRaw: mocks.imageQuery,
   imageUrlAlias: { findMany: mocks.sourceAliases },
@@ -75,7 +80,7 @@ function wire(): CanvasRunWireV1 {
 
 function generationRow(data: Record<string, unknown> = {}) {
   return {
-    count: 1, creditsSpent: 5, contractVersion: 1, conversationId: null,
+    count: 1, creditsSpent: 0, contractVersion: 1, conversationId: null,
     providerMode: "BUILT_IN", providerApiKeyEncrypted: null, providerBaseUrl: null, providerChannelId: "channel_test", providerRemember: false,
     providerModels: ["gpt-image-2"], providerLabel: null, generationType: "TEXT_TO_IMAGE", model: "gpt-image-2", prompt: "frozen landscape",
     negativePrompt: null, seed: null, size: "1024x1024", quality: "auto", moderation: "auto", outputFormat: "png", outputCompression: null,
@@ -96,7 +101,7 @@ type FakeRun = CanvasRunLookupRecord & {
 };
 type FakeImage = { id: string; jobId: string; url: string; job: { id: string; userId: string; status: string } };
 type FakeState = {
-  canvas: Canvas; credits: number; runs: Map<string, FakeRun>; jobs: Map<string, ReturnType<typeof generationRow>>;
+  canvas: Canvas; quotaRemaining: number; runs: Map<string, FakeRun>; jobs: Map<string, ReturnType<typeof generationRow>>;
   assets: Map<string, CanvasImportAsset>; images: Map<string, FakeImage>; roots: Array<{ runId: string; assetId: string; jobId: string; ordinal: number }>;
   sequence: number;
 };
@@ -135,6 +140,8 @@ function client(snapshot: FakeState) {
   return {
     async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
       const sql = strings.join("?");
+      if (sql.includes('SELECT id FROM "User"')) return [{ id: ownerId }];
+      if (sql.includes("WITH reservations AS")) return [{ checkedIn: false, dailyUsed: 0, permanentRemaining: snapshot.quotaRemaining, active: 0 }];
       if (sql.includes("canvas_reserve_run")) {
         events.push("reserve");
         if (rawReservationFailure) throw new Error("ambiguous adapter error");
@@ -218,7 +225,7 @@ function client(snapshot: FakeState) {
       updateMany: mocks.detachJob,
       count: async () => 0,
     },
-    user: { updateMany: async (input: { where: { id: string; credits: { gte: number } }; data: { credits: { decrement: number } } }) => mocks.charge(snapshot, input) },
+    imageQuotaReservation: { create: async (input: { data: { permanentCount: number } }) => mocks.reserveQuota(snapshot, input) },
     conversation: { update: mocks.updateConversation },
   };
 }
@@ -230,10 +237,11 @@ function ledger() { return state.runs.get(`${ownerId}:${runId}`)!; }
 
 beforeEach(() => {
   vi.resetAllMocks();
+  riskGate.session.mockResolvedValue(null);
   now = at.getTime(); queue = Promise.resolve(); events = [];
   loseJobAck = false; loseReservationAck = false; failRunReads = false; rejectUnavailable = false; commitError = null;
   commitFailures = []; expireDuringInputLock = false; rawReservationFailure = false;
-  state = { canvas: canvasRow(), credits: 50, runs: new Map(), jobs: new Map(), assets: new Map(), images: new Map(), roots: [], sequence: 0 };
+  state = { canvas: canvasRow(), quotaRemaining: 50, runs: new Map(), jobs: new Map(), assets: new Map(), images: new Map(), roots: [], sequence: 0 };
   mocks.env.mockReturnValue({ ...canvasStorageTestEnv, APP_URL: "https://app.invalid", IMAGE_STORAGE_MANAGED_ENABLED: false, AUTH_SECRET: "unit-test-intent-key", CANVAS_ENABLED: true, BUILTIN_PROVIDER_CREDIT_COST: 5, BUILTIN_PROVIDER_VIDEO_CREDIT_COST: 20, WORKER_CONTRACTS_V1_ENABLED: true });
   // These originals predate the managed inventory. Exercise the real exact
   // alias resolver with an explicit miss; unexpected managed queries still fail.
@@ -245,8 +253,8 @@ beforeEach(() => {
     return [{ result: null }];
   });
   mocks.sourceAliases.mockResolvedValue([]);
-  mocks.getUser.mockImplementation(async () => ({ id: ownerId, credits: state.credits }));
-  mocks.requireUser.mockImplementation(async () => ({ id: ownerId, credits: state.credits }));
+  mocks.getUser.mockImplementation(async () => ({ id: ownerId, credits: 0 }));
+  mocks.requireUser.mockImplementation(async () => ({ id: ownerId, credits: 0 }));
   mocks.turnstile.mockImplementation(async () => { events.push("captcha"); });
   mocks.moderation.mockImplementation(async () => { events.push("moderation"); return { allowed: true }; });
   const channel = { id: "channel_test", defaultModel: "gpt-image-2", models: [], creditCost: 5, videoCreditCost: 20, name: "Unit test", apiKey: "provider-secret", baseUrl: "https://provider.invalid/v1" };
@@ -281,11 +289,10 @@ beforeEach(() => {
     snapshot.jobs.set(job.id, job);
     return job;
   });
-  mocks.charge.mockImplementation(async (snapshot: FakeState, input: { where: { credits: { gte: number } }; data: { credits: { decrement: number } } }) => {
-    events.push("charge");
-    if (snapshot.credits < input.where.credits.gte) return { count: 0 };
-    snapshot.credits -= input.data.credits.decrement;
-    return { count: 1 };
+  mocks.reserveQuota.mockImplementation(async (snapshot: FakeState, input: { data: { permanentCount: number } }) => {
+    events.push("reserve-quota");
+    snapshot.quotaRemaining -= input.data.permanentCount;
+    return input.data;
   });
   mocks.transaction.mockImplementation(async (operation: (tx: ReturnType<typeof client>) => Promise<unknown>) => {
     const previous = queue;
@@ -314,6 +321,33 @@ afterEach(() => {
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
+describe("canvas risk enforcement", () => {
+  it("rejects a fresh preparation during cooldown without quota reservation or enqueue", async () => {
+    riskGate.state.mockResolvedValue({ cooldownUntil: new Date(Date.now() + 60_000), cooldownReason: "risk" });
+    const response = await POST(generationRequest());
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toMatch(/^[1-9]\d*$/);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toMatchObject({ code: "USER_RISK_COOLDOWN" });
+    expect(ledger().state).toBe("REJECTED");
+    expect(state.quotaRemaining).toBe(50); expect(state.jobs.size).toBe(0);
+    expect(mocks.reserveQuota).not.toHaveBeenCalled(); expect(mocks.turnstile).not.toHaveBeenCalled();
+  });
+  it("returns 403 for a banned session hidden by the shared user loader", async () => {
+    mocks.getUser.mockResolvedValue(null); riskGate.session.mockResolvedValue({ userId: ownerId, role: "user" });
+    riskGate.user.mockResolvedValue({ bannedAt: at });
+    const response = await POST(generationRequest());
+    expect(response.status).toBe(403); expect(await response.json()).toMatchObject({ code: "USER_BANNED" });
+    expect(mocks.transaction).not.toHaveBeenCalled(); expect(mocks.createJob).not.toHaveBeenCalled();
+  });
+  it("rejects a banned user with 403 and closes the preparation", async () => {
+    riskGate.user.mockResolvedValue({ bannedAt: at });
+    const response = await POST(generationRequest());
+    expect(response.status).toBe(403); expect(await response.json()).toMatchObject({ code: "USER_BANNED" });
+    expect(ledger().state).toBe("REJECTED"); expect(mocks.createJob).not.toHaveBeenCalled();
+  });
+});
+
 describe("canvas run integration with the existing generation route", () => {
   it("creates the ordinary worker job and debit once, with SQL binding in the same transaction", async () => {
     const response = await POST(generationRequest(wire(), { turnstileToken: "runtime-captcha" }));
@@ -322,14 +356,14 @@ describe("canvas run integration with the existing generation route", () => {
     const body = await response.json();
     expect(body.data).toMatchObject({
       canvasRun: { canvasId: canvasTestIds.canvas, nodeId, runId, jobId: ledger().originalJobId },
-      generation: { id: ledger().originalJobId, status: "pending", count: 2, creditsSpent: 5, providerMode: "built_in", prompt: "frozen landscape", size: "1824x1024", outputFormat: "webp", outputCompression: 83, quality: "high", moderation: "low" },
+      generation: { id: ledger().originalJobId, status: "pending", count: 2, creditsSpent: 0, providerMode: "built_in", prompt: "frozen landscape", size: "1824x1024", outputFormat: "webp", outputCompression: 83, quality: "high", moderation: "low" },
     });
-    expect(ledger().state).toBe("COMMITTED"); expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45);
+    expect(ledger().state).toBe("COMMITTED"); expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48);
     expect([...state.jobs.values()][0]).toMatchObject({ workerManaged: true, handoffState: "NOT_STARTED", contractVersion: 1, providerModels: ["gpt-image-2"], providerChannelId: "channel_test", conversationId: null });
     expect(events.indexOf("reserve")).toBeLessThan(events.indexOf("captcha"));
     expect(events.indexOf("lock-canvas")).toBeLessThan(events.indexOf("lock-run"));
     expect(events.indexOf("lease-check")).toBeLessThan(events.indexOf("create-job"));
-    expect(events.indexOf("charge")).toBeLessThan(events.indexOf("commit-run"));
+    expect(events.indexOf("reserve-quota")).toBeLessThan(events.indexOf("commit-run"));
     expect(mocks.persist).not.toHaveBeenCalled(); expect(mocks.conversation).not.toHaveBeenCalled();
     expect(JSON.stringify(body)).not.toMatch(/provider-secret|runtime-captcha|intentHash|credentialFingerprint|preparationToken|providerApiKeyEncrypted/);
   });
@@ -342,14 +376,14 @@ describe("canvas run integration with the existing generation route", () => {
     const first = await POST(generationRequest(run, { turnstileToken: "already-used" }));
     expect(first.status).toBe(200);
     const original = await first.json();
-    state.credits = 0; state.canvas.deletedAt = at; state.assets.clear();
+    state.quotaRemaining = 0; state.canvas.deletedAt = at; state.assets.clear();
     events = [];
     mocks.imageQuery.mockClear();
     mocks.turnstile.mockRejectedValue(new Error("Used CAPTCHA")); mocks.provider.mockRejectedValue(new Error("Provider removed"));
     const response = await POST(generationRequest(run, { turnstileToken: "already-used" }));
     expect(response.status).toBe(200);
     expect((await response.json()).data.canvasRun).toEqual(original.data.canvasRun);
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(0); expect(state.roots).toHaveLength(1);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(0); expect(state.roots).toHaveLength(1);
     expect(mocks.imageQuery).not.toHaveBeenCalled();
     expect(events).toEqual(["reserve", "lookup-run", "lookup-job"]);
   });
@@ -378,7 +412,7 @@ describe("canvas run integration with the existing generation route", () => {
     const response = await replay;
     expect(response.status).toBe(200);
     expect((await response.json()).data.canvasRun).toEqual((await accepted.json()).data.canvasRun);
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48);
     expect(mocks.turnstile).toHaveBeenCalledTimes(1); expect(mocks.createJob).toHaveBeenCalledTimes(1);
     expect(events).not.toContain("reject-run");
   });
@@ -387,7 +421,7 @@ describe("canvas run integration with the existing generation route", () => {
     state.canvas.deletedAt = at;
     const response = await POST(generationRequest());
     expect(response.status).toBe(404); expect(await response.json()).toMatchObject({ code: "CANVAS_NOT_FOUND" });
-    expect(state.runs.size).toBe(0); expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50);
+    expect(state.runs.size).toBe(0); expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50);
     expect(mocks.turnstile).not.toHaveBeenCalled();
   });
 
@@ -397,7 +431,7 @@ describe("canvas run integration with the existing generation route", () => {
     const changed = wire(); changed.parameters.count = 3;
     const response = await POST(generationRequest(changed));
     expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ code: "CANVAS_RUN_CONFLICT" });
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45); expect(mocks.turnstile).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48); expect(mocks.turnstile).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a stale reservation error uncertain when committed lookup is unavailable", async () => {
@@ -406,7 +440,7 @@ describe("canvas run integration with the existing generation route", () => {
     mocks.transaction.mockRejectedValueOnce(new CanvasContractError("CANVAS_NOT_FOUND"));
     const response = await POST(generationRequest());
     expect(response.status).toBe(202); expect(await response.json()).toMatchObject({ data: { state: "PREPARING", origin: { runId } } });
-    expect(ledger().state).toBe("COMMITTED"); expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45);
+    expect(ledger().state).toBe("COMMITTED"); expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48);
     expect(mocks.turnstile).toHaveBeenCalledTimes(1); expect(events).not.toContain("reject-run");
   });
 
@@ -417,7 +451,7 @@ describe("canvas run integration with the existing generation route", () => {
     const response = await POST(generationRequest());
     expect(response.status).toBe(410);
     expect(await response.json()).toMatchObject({ data: { state: "COMMITTED", jobId: originalJobId, generation: null, unavailable: "CANVAS_JOB_UNAVAILABLE" } });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(45); expect(mocks.createJob).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(48); expect(mocks.createJob).toHaveBeenCalledTimes(1);
   });
 
   it("conflicts on edited intent but not on a different CAPTCHA", async () => {
@@ -426,7 +460,7 @@ describe("canvas run integration with the existing generation route", () => {
     const conflict = await POST(generationRequest(changed));
     expect(conflict.status).toBe(409); expect(await conflict.json()).toMatchObject({ code: "CANVAS_RUN_CONFLICT" });
     expect((await POST(generationRequest(wire(), { turnstileToken: "new" }))).status).toBe(200);
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45); expect(mocks.turnstile).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48); expect(mocks.turnstile).toHaveBeenCalledTimes(1);
   });
 
   it("deduplicates simultaneous same-run requests while the first preparation is outstanding", async () => {
@@ -438,17 +472,17 @@ describe("canvas run integration with the existing generation route", () => {
     expect(await second.json()).toMatchObject({ data: { state: "PREPARING", origin: { runId, nodeId, canvasId: canvasTestIds.canvas } } });
     expect(state.jobs.size).toBe(0);
     wait.resolve(); expect((await first).status).toBe(200);
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45); expect(mocks.turnstile).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48); expect(mocks.turnstile).toHaveBeenCalledTimes(1);
   });
 
   it("admits only one run per busy node and permits an explicit new run after the prior job settles", async () => {
     await POST(generationRequest());
     const next = wire(); next.runId = uuid(9);
     expect((await POST(generationRequest(next))).status).toBe(409);
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48);
     state.jobs.get(ledger().originalJobId!)!.status = "SUCCEEDED";
     expect((await POST(generationRequest(next))).status).toBe(200);
-    expect(state.jobs.size).toBe(2); expect(state.credits).toBe(40);
+    expect(state.jobs.size).toBe(2); expect(state.quotaRemaining).toBe(46);
   });
 
   it("recovers a committed transaction whose acknowledgement was lost without compensation or duplicate debit", async () => {
@@ -457,7 +491,7 @@ describe("canvas run integration with the existing generation route", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ data: { canvasRun: { jobId: ledger().originalJobId }, generation: { id: ledger().originalJobId } } });
     expect((await POST(generationRequest())).status).toBe(200);
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45); expect(mocks.createJob).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48); expect(mocks.createJob).toHaveBeenCalledTimes(1);
     expect(events).not.toContain("reject-run");
   });
 
@@ -467,14 +501,14 @@ describe("canvas run integration with the existing generation route", () => {
     const response = await POST(generationRequest());
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ data: { generation: { id: ledger().originalJobId }, canvasRun: { runId } } });
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45); expect(events).not.toContain("reject-run");
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48); expect(events).not.toContain("reject-run");
   });
 
   it("keeps a failed unconfirmed transaction uncertain without automatically attempting another job", async () => {
     mocks.createJob.mockRejectedValueOnce(new Error("Connection closed during enqueue"));
     const response = await POST(generationRequest());
     expect(response.status).toBe(202); expect(await response.json()).toMatchObject({ data: { state: "PREPARING", origin: { runId } } });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(mocks.createJob).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(mocks.createJob).toHaveBeenCalledTimes(1);
     expect(events).not.toContain("reject-run");
   });
 
@@ -486,8 +520,8 @@ describe("canvas run integration with the existing generation route", () => {
     commitFailures.push(error);
     const response = await POST(generationRequest());
     expect(response.status).toBe(200); expect(ledger().state).toBe("COMMITTED");
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45);
-    expect(mocks.createJob).toHaveBeenCalledTimes(2); expect(mocks.charge).toHaveBeenCalledTimes(2);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48);
+    expect(mocks.createJob).toHaveBeenCalledTimes(2); expect(mocks.reserveQuota).toHaveBeenCalledTimes(2);
     expect(mocks.turnstile).toHaveBeenCalledTimes(1); expect(events).not.toContain("reject-run");
   });
 
@@ -495,8 +529,8 @@ describe("canvas run integration with the existing generation route", () => {
     commitFailures = Array.from({ length: 3 }, () => ({ code: "40001" }));
     const response = await POST(generationRequest());
     expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ code: "CANVAS_RUN_REJECTED" });
-    expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(state.roots).toEqual([]);
-    expect(mocks.createJob).toHaveBeenCalledTimes(3); expect(mocks.charge).toHaveBeenCalledTimes(3);
+    expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(state.roots).toEqual([]);
+    expect(mocks.createJob).toHaveBeenCalledTimes(3); expect(mocks.reserveQuota).toHaveBeenCalledTimes(3);
     expect(mocks.turnstile).toHaveBeenCalledTimes(1);
   });
 
@@ -504,8 +538,8 @@ describe("canvas run integration with the existing generation route", () => {
     commitFailures.push({ name: "DriverAdapterError", cause: { originalCode: "08006", originalMessage: "connection lost" } });
     const response = await POST(generationRequest());
     expect(response.status).toBe(202); expect(await response.json()).toMatchObject({ data: { state: "PREPARING" } });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(ledger().state).toBe("PREPARING");
-    expect(mocks.createJob).toHaveBeenCalledTimes(1); expect(mocks.charge).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(ledger().state).toBe("PREPARING");
+    expect(mocks.createJob).toHaveBeenCalledTimes(1); expect(mocks.reserveQuota).toHaveBeenCalledTimes(1);
     expect(events).not.toContain("reject-run");
   });
 
@@ -513,7 +547,7 @@ describe("canvas run integration with the existing generation route", () => {
     loseJobAck = true; failRunReads = true;
     const response = await POST(generationRequest());
     expect(response.status).toBe(202); expect(await response.json()).toMatchObject({ data: { state: "PREPARING", origin: { runId } } });
-    expect(ledger().state).toBe("COMMITTED"); expect(state.credits).toBe(45); expect(events).not.toContain("reject-run");
+    expect(ledger().state).toBe("COMMITTED"); expect(state.quotaRemaining).toBe(48); expect(events).not.toContain("reject-run");
     failRunReads = false;
     expect((await POST(generationRequest())).status).toBe(200);
     expect(state.jobs.size).toBe(1); expect(mocks.turnstile).toHaveBeenCalledTimes(1);
@@ -523,7 +557,7 @@ describe("canvas run integration with the existing generation route", () => {
     loseReservationAck = true;
     const response = await POST(generationRequest());
     expect(response.status).toBe(202); expect(ledger().state).toBe("PREPARING");
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(mocks.turnstile).not.toHaveBeenCalled();
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(mocks.turnstile).not.toHaveBeenCalled();
   });
 
   it("recovery still checks frozen intent when a reservation adapter failure is ambiguous", async () => {
@@ -531,14 +565,14 @@ describe("canvas run integration with the existing generation route", () => {
     const changed = wire(); changed.input.prompt.text = "different intent";
     const response = await POST(generationRequest(changed));
     expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ code: "CANVAS_RUN_CONFLICT" });
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48);
   });
 
   it.each(["CANVAS_NODE_BUSY", "CANVAS_LEASE_LOST"] as const)("rolls back tentative job and debit on final %s", async (code) => {
     commitError = code;
     const response = await POST(generationRequest());
     expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ code });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(state.roots).toEqual([]); expect(ledger().state).toBe("REJECTED");
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(state.roots).toEqual([]); expect(ledger().state).toBe("REJECTED");
   });
 
   it.each(["raw", "adapter"] as const)("recognizes the SQL guard's %s rollback after tentative debit without uncertain acceptance", async (shape) => {
@@ -549,8 +583,8 @@ describe("canvas run integration with the existing generation route", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: "CANVAS_LEASE_LOST" });
     expect(ledger().state).toBe("REJECTED");
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(state.roots).toEqual([]);
-    expect(mocks.createJob).toHaveBeenCalledTimes(1); expect(mocks.charge).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(state.roots).toEqual([]);
+    expect(mocks.createJob).toHaveBeenCalledTimes(1); expect(mocks.reserveQuota).toHaveBeenCalledTimes(1);
     expect(mocks.refund).not.toHaveBeenCalled();
   });
 
@@ -558,7 +592,7 @@ describe("canvas run integration with the existing generation route", () => {
     mocks.turnstile.mockImplementation(async () => { now += 121_000; });
     const response = await POST(generationRequest());
     expect(response.status).toBe(202); expect(await response.json()).toMatchObject({ data: { state: "PREPARING" } });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(mocks.createJob).not.toHaveBeenCalled();
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(mocks.createJob).not.toHaveBeenCalled();
   });
 
   it.each(["imported", "result"] as const)("rechecks the database lease after blocking on %s input locks", async (kind) => {
@@ -571,20 +605,20 @@ describe("canvas run integration with the existing generation route", () => {
     expireDuringInputLock = true;
     const response = await POST(generationRequest(run));
     expect(response.status).toBe(202); expect(await response.json()).toMatchObject({ data: { state: "PREPARING" } });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(state.roots).toEqual([]);
-    expect(mocks.createJob).not.toHaveBeenCalled(); expect(mocks.charge).not.toHaveBeenCalled();
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(state.roots).toEqual([]);
+    expect(mocks.createJob).not.toHaveBeenCalled(); expect(mocks.reserveQuota).not.toHaveBeenCalled();
   });
 
   it("rolls back a tentative job and debit when the lease expires during final enqueue", async () => {
-    mocks.charge.mockImplementationOnce(async (snapshot: FakeState) => {
-      snapshot.credits -= 5;
+    mocks.reserveQuota.mockImplementationOnce(async (snapshot: FakeState) => {
+      snapshot.quotaRemaining -= 2;
       now += CANVAS_LIMITS.preparationLeaseSeconds * 1_000 + 1;
       return { count: 1 };
     });
     const response = await POST(generationRequest());
     expect(response.status).toBe(202); expect(await response.json()).toMatchObject({ data: { state: "PREPARING" } });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(state.roots).toEqual([]);
-    expect(mocks.createJob).toHaveBeenCalledTimes(1); expect(mocks.charge).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(state.roots).toEqual([]);
+    expect(mocks.createJob).toHaveBeenCalledTimes(1); expect(mocks.reserveQuota).toHaveBeenCalledTimes(1);
   });
 
   it("expired takeover fences the slow original request and creates only the replacement's one job", async () => {
@@ -594,14 +628,14 @@ describe("canvas run integration with the existing generation route", () => {
     expect((await POST(generationRequest())).status).toBe(200);
     expect(ledger().preparationToken).not.toBe(originalFence);
     wait.resolve(); expect((await slow).status).toBe(200);
-    expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45); expect(mocks.createJob).toHaveBeenCalledTimes(1);
+    expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(48); expect(mocks.createJob).toHaveBeenCalledTimes(1);
   });
 
   it("a deletion winning before enqueue blocks attachment without cancellation or charging", async () => {
     mocks.turnstile.mockImplementation(async () => { state.canvas.deletedAt = at; });
     const response = await POST(generationRequest());
     expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ code: "CANVAS_DELETED" });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(state.canvas.deletedAt).toEqual(at);
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(state.canvas.deletedAt).toEqual(at);
   });
 
   it("uses ordered READY originals and owned canonical images without uploading generated copies", async () => {
@@ -633,7 +667,7 @@ describe("canvas run integration with the existing generation route", () => {
     state.images.set("image_a", { id: "image_a", jobId: scenario === "wrong-job" ? "different-job" : "job_a", url: scenario === "unsafe-url" ? "blob:unusable" : "https://media.invalid/source.png", job: { id: "job_a", userId: scenario === "foreign" ? "other" : ownerId, status: scenario === "pending" ? "PENDING" : "SUCCEEDED" } });
     const response = await POST(generationRequest(run));
     expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ code: "CANVAS_INPUT_UNAVAILABLE" });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50);
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50);
   });
 
   it.each(["foreign", "deleted", "wrong-location", "too-large"])("blocks %s imports before charging", async (scenario) => {
@@ -644,7 +678,7 @@ describe("canvas run integration with the existing generation route", () => {
     if (scenario === "wrong-location") mocks.env.mockReturnValue({ ...mocks.env(), S3_BUCKET: "different-bucket" });
     const response = await POST(generationRequest(run));
     expect(response.status).toBe(scenario === "too-large" ? 413 : 409);
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50);
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50);
   });
 
   it("accepts exactly 32 MiB of known imports without claiming to precheck an unknown-size result", async () => {
@@ -654,7 +688,7 @@ describe("canvas run integration with the existing generation route", () => {
     run.input.references.push({ sourceNodeId: "result:image_a", ordinal: 5, kind: "result", imageId: "image_a", jobId: "job_a" });
     state.images.set("image_a", { id: "image_a", jobId: "job_a", url: "https://media.invalid/unknown-size.png", job: { id: "job_a", userId: ownerId, status: "SUCCEEDED" } });
     const response = await POST(generationRequest(run));
-    expect(response.status).toBe(200); expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45);
+    expect(response.status).toBe(200); expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(49);
     expect(mocks.imageQuery).toHaveBeenCalledTimes(5);
     expect([...state.jobs.values()][0].sourceImageUrls).toHaveLength(5); expect(state.roots).toHaveLength(4);
     expect(mocks.persist).not.toHaveBeenCalled();
@@ -666,7 +700,7 @@ describe("canvas run integration with the existing generation route", () => {
     state.images.set("image_a", { id: "image_a", jobId: "job_a", url: "https://media.invalid/before.png", job: { id: "job_a", userId: ownerId, status: "SUCCEEDED" } });
     mocks.publicUrl.mockImplementation(async () => { state.images.get("image_a")!.url = "https://media.invalid/changed.png"; });
     const response = await POST(generationRequest(run));
-    expect(response.status).toBe(409); expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(mocks.createJob).not.toHaveBeenCalled();
+    expect(response.status).toBe(409); expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(mocks.createJob).not.toHaveBeenCalled();
   });
 
   it("retains the captured request when the caller edits its local object during preparation", async () => {
@@ -682,7 +716,7 @@ describe("canvas run integration with the existing generation route", () => {
     const run = wire(); run.parameters.providerMode = "custom";
     const customProvider = { apiKey: "runtime-api-secret", baseUrl: "https://custom.invalid/v1", model: "gpt-image-2", remember: false };
     const first = await POST(generationRequest(run, { customProvider, turnstileToken: "private-captcha" }));
-    expect(first.status).toBe(200); expect(state.credits).toBe(50); expect(mocks.charge).not.toHaveBeenCalled();
+    expect(first.status).toBe(200); expect(state.quotaRemaining).toBe(48); expect(mocks.reserveQuota).toHaveBeenCalledTimes(1);
     expect(ledger().credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(JSON.stringify(ledger())).not.toMatch(/runtime-api-secret|private-captcha|custom\.invalid|apiKey/);
     expect([...state.jobs.values()][0]).toMatchObject({ providerMode: "CUSTOM", providerApiKeyEncrypted: "encrypted-provider-value", providerBaseUrl: customProvider.baseUrl, providerRemember: false });
@@ -704,7 +738,7 @@ describe("canvas run integration with the existing generation route", () => {
     mocks.moderation.mockResolvedValue({ allowed: false, message: "Moderation blocked" });
     const response = await POST(generationRequest());
     expect(response.status).toBe(400); expect(await response.json()).toEqual({ error: "Moderation blocked" });
-    expect(state.credits).toBe(50); expect(state.jobs.size).toBe(0); expect(ledger().state).toBe("REJECTED");
+    expect(state.quotaRemaining).toBe(50); expect(state.jobs.size).toBe(0); expect(ledger().state).toBe("REJECTED");
     expect((await POST(generationRequest())).status).toBe(409); expect(mocks.moderation).toHaveBeenCalledTimes(1);
   });
 
@@ -712,21 +746,21 @@ describe("canvas run integration with the existing generation route", () => {
     mocks.turnstile.mockRejectedValue(new Error("CAPTCHA failed with secret response text"));
     const response = await POST(generationRequest());
     expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ code: "CANVAS_RUN_REJECTED" });
-    expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50);
+    expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50);
     expect(mocks.moderation).not.toHaveBeenCalled(); expect(mocks.provider).not.toHaveBeenCalled();
   });
 
-  it("preserves the initial insufficient-credit response without creating a job", async () => {
-    state.credits = 0;
+  it("rejects insufficient image quota without creating a job", async () => {
+    state.quotaRemaining = 0;
     const response = await POST(generationRequest());
-    expect(response.status).toBe(402); expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0);
-    expect(mocks.createJob).not.toHaveBeenCalled(); expect(mocks.charge).not.toHaveBeenCalled();
+    expect(response.status).toBe(429); expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0);
+    expect(mocks.createJob).not.toHaveBeenCalled(); expect(mocks.reserveQuota).not.toHaveBeenCalled();
   });
 
   it("still requires a saved or supplied provider for a fresh custom run", async () => {
     const run = wire(); run.parameters.providerMode = "custom";
     const response = await POST(generationRequest(run));
-    expect(response.status).toBe(400); expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50);
+    expect(response.status).toBe(400); expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50);
     expect(mocks.encrypt).not.toHaveBeenCalled();
   });
 
@@ -737,27 +771,27 @@ describe("canvas run integration with the existing generation route", () => {
     run.runId = uuid(12);
     const invalidModel = await POST(generationRequest(run, { customProvider: { apiKey: "runtime-only", baseUrl: "https://custom.invalid/v1", model: "different-model" } }));
     expect(invalidModel.status).toBe(400); expect(await invalidModel.json()).toMatchObject({ code: "MODEL_NOT_SUPPORTED_BY_CHANNEL" });
-    expect(mocks.encrypt).not.toHaveBeenCalled(); expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50);
+    expect(mocks.encrypt).not.toHaveBeenCalled(); expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50);
   });
 
   it("returns safe provider contract errors without raw upstream details", async () => {
     mocks.provider.mockRejectedValue(new GenerationContractError("CHANNEL_INACTIVE", { message: "secret raw provider body" }));
     const response = await POST(generationRequest());
     expect(response.status).toBe(400); expect(await response.json()).toEqual({ code: "CHANNEL_INACTIVE", error: GENERATION_ERRORS.CHANNEL_INACTIVE.userMessage });
-    expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50);
+    expect(ledger().state).toBe("REJECTED"); expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50);
   });
 
-  it("conditional debit failure rolls back the normal job after the initial credit check", async () => {
-    mocks.turnstile.mockImplementation(async () => { state.credits = 0; });
+  it("quota exhaustion during preparation prevents enqueue", async () => {
+    mocks.turnstile.mockImplementation(async () => { state.quotaRemaining = 0; });
     const response = await POST(generationRequest());
-    expect(response.status).toBe(402); expect(state.jobs.size).toBe(0); expect(state.credits).toBe(0); expect(ledger().state).toBe("REJECTED");
+    expect(response.status).toBe(429); expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(0); expect(ledger().state).toBe("REJECTED");
   });
 
   it("failed rejection acknowledgement stays honestly uncertain instead of reporting definite failure", async () => {
     rejectUnavailable = true; mocks.turnstile.mockRejectedValue(new Error("CAPTCHA failed"));
     const response = await POST(generationRequest());
     expect(response.status).toBe(202); expect(await response.json()).toMatchObject({ data: { state: "PREPARING", origin: { runId } } });
-    expect(state.jobs.size).toBe(0); expect(state.credits).toBe(50); expect(ledger().state).toBe("PREPARING");
+    expect(state.jobs.size).toBe(0); expect(state.quotaRemaining).toBe(50); expect(ledger().state).toBe("PREPARING");
   });
 
   it.each([
@@ -783,7 +817,7 @@ describe("canvas run integration with the existing generation route", () => {
     }) }));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ data: { generation: { prompt: "legacy prompt", contractVersion: 0, conversationId: "conversation_owned" } } });
-    expect(state.runs.size).toBe(0); expect(state.jobs.size).toBe(1); expect(state.credits).toBe(45);
+    expect(state.runs.size).toBe(0); expect(state.jobs.size).toBe(1); expect(state.quotaRemaining).toBe(49);
     expect(mocks.detachJob).toHaveBeenCalledWith(expect.objectContaining({ where: { conversationId: "conversation_owned", id: "failed_legacy_job", status: "FAILED", userId: ownerId } }));
     expect(mocks.updateConversation).toHaveBeenCalled(); expect(mocks.getUser).not.toHaveBeenCalled(); expect(events).not.toContain("reserve");
   });

@@ -20,6 +20,7 @@ vi.mock("@/lib/db", () => ({
     $transaction: mockTransaction,
     generationJob: {
       findMany: mockFindMany,
+      updateMany: mockUpdateMany,
     },
   },
 }));
@@ -245,6 +246,19 @@ describe("生成任务失败退款", () => {
     expect(mockUpdateMany).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])("轮询直传到期任务时，重新检查领取期限及终态，更新行数 %i", async (count) => {
+    const now = new Date("2026-12-19T02:00:00Z");
+    mockFindMany.mockResolvedValue([{ id: "direct", localDeliveryExpiresAt: now, status: "PENDING" }]);
+    mockUpdateMany.mockResolvedValue({ count });
+    await expect(failStalePendingGenerationJobs({ now, userId: "user_1" }))
+      .resolves.toEqual({ checked: 1, failed: count, refundedCredits: 0 });
+    expect(mockUpdateMany).toHaveBeenCalledWith({
+      where: { id: "direct", localDeliveryExpiresAt: { lte: now }, status: { in: ["PENDING", "PROCESSING"] } },
+      data: expect.objectContaining({ status: "FAILED", errorMessage: "本地下载任务已超时", lockedAt: null }),
+    });
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
   it("只清理 legacy 超时任务和从未 claim 的 v1 PENDING", async () => {
     const now = new Date("2026-05-05T12:00:00.000Z");
     mockFindMany.mockResolvedValue([
@@ -269,7 +283,9 @@ describe("生成任务失败退款", () => {
     expect(mockFindMany).toHaveBeenCalledWith({
       where: {
         OR: [
+          { localDeliveryExpiresAt: { lte: now }, status: { in: ["PENDING", "PROCESSING"] } },
           {
+            localDeliveryExpiresAt: null,
             contractVersion: { lt: 1 },
             createdAt: {
               lt: new Date("2026-05-05T11:59:00.000Z"),
@@ -277,6 +293,7 @@ describe("生成任务失败退款", () => {
             status: GenerationStatus.PENDING,
           },
           {
+            localDeliveryExpiresAt: null,
             contractVersion: { lt: 1 },
             lockedAt: {
               lt: new Date("2026-05-05T11:59:00.000Z"),
@@ -299,6 +316,7 @@ describe("生成任务失败退款", () => {
       select: {
         id: true,
         status: true,
+        localDeliveryExpiresAt: true,
       },
       orderBy: {
         createdAt: "asc",

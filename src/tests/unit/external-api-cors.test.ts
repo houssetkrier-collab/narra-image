@@ -106,7 +106,19 @@ describe("公开 API 跨域访问", () => {
     "/images/private",
   ])("%s 保留网站接口的跨域边界", (path) => {
     expect(isExternalApiPath(path)).toBe(false);
-    expect(unstable_doesMiddlewareMatch({ config, nextConfig: {}, url: path })).toBe(false);
+    const siteApi = path.startsWith("/api/");
+    expect(unstable_doesMiddlewareMatch({ config, nextConfig: {}, url: path })).toBe(siteApi);
+    if (siteApi) {
+      mockGetEnv.mockReturnValue({ APP_URL: "https://app.example.test" });
+      const url = "https://app.example.test" + path;
+      const preflight = proxy(new NextRequest(url, { method: "OPTIONS", headers: { Origin: origin } }));
+      expect(preflight.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      const foreign = proxy(new NextRequest(url, { method: "POST", headers: { Origin: origin } }));
+      expect(foreign.status).toBe(403);
+      expect(foreign.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      const local = proxy(new NextRequest(url, { method: "POST", headers: { Origin: "https://app.example.test" } }));
+      expect(local.headers.get("x-middleware-next")).toBe("1");
+    }
   });
 });
 

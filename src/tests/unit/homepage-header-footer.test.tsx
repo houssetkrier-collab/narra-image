@@ -59,11 +59,25 @@ describe("homepage header variant and account behavior", () => {
   });
 
   it("calls the existing real check-in/logout endpoints and real pet store, not decorative actions", async () => {
-    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: { checkedIn: true, rewardImages: DAILY_IMAGE_LIMIT } }) });
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: {
+          checkedIn: true,
+          rewardImages: DAILY_IMAGE_LIMIT,
+          quota: {
+            dateKey: "2026-12-19",
+            checkedIn: true,
+            dailyRemaining: DAILY_IMAGE_LIMIT,
+            permanentRemaining: 0,
+          },
+        },
+      }),
+    });
     vi.stubGlobal("fetch", fetch);
     render(await SiteHeader({ currentUser: user, variant: "home" }));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: `签到 +${DAILY_IMAGE_LIMIT} 次` })));
-    expect(fetch).toHaveBeenCalledWith("/api/me/check-in", { method: "POST" });
+    expect(fetch).toHaveBeenCalledWith("/api/me/check-in", { method: "POST", signal: expect.any(AbortSignal) });
     expect(screen.getByRole("button", { name: /今日已签/ })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "宠物：关" }));
     expect(screen.getByRole("button", { name: "宠物：开" })).toHaveAttribute("aria-pressed", "true");

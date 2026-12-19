@@ -99,6 +99,7 @@ export function AdvancedSettings({
   onChangeNegativePrompt,
 }: AdvancedSettingsProps) {
   const customModelDatalistId = useId();
+  const supportsAdvanced = supportsAdvancedImageOutput(providerMode === "custom" ? customProvider.model : model);
 
   return (
     <AnimatePresence>
@@ -326,7 +327,7 @@ export function AdvancedSettings({
                     className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface-strong)]/50 px-3 py-2 text-sm outline-none focus:border-[var(--accent)]"
                   >
                     {QUALITY_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value} disabled={option.value === "max" && !supportsAdvancedImageOutput(model)}>{option.label}</option>
+                      <option key={option.value} value={option.value} disabled={option.value === "max" && !supportsAdvanced}>{option.label}</option>
                     ))}
                   </select>
                 </label>
@@ -339,7 +340,7 @@ export function AdvancedSettings({
                     className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface-strong)]/50 px-3 py-2 text-sm outline-none focus:border-[var(--accent)]"
                   >
                     {OUTPUT_FORMAT_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value} disabled={option.value === "gif" && !supportsAdvancedImageOutput(model)}>{option.label}</option>
+                      <option key={option.value} value={option.value} disabled={option.value === "gif" && !supportsAdvanced}>{option.label}</option>
                     ))}
                   </select>
                 </label>

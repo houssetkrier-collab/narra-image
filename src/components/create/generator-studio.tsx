@@ -2,7 +2,7 @@
 
 import { downloadDirectImages, type DirectDownloadTicket } from "@/lib/generation/direct-image-download";
 import { supportsDirectImageDelivery, type ImageDeliveryMode } from "@/lib/generation/direct-image-options";
-import { supportsOutputCompression } from "@/lib/generation/output-options";
+import { supportsAdvancedImageOutput, supportsOutputCompression } from "@/lib/generation/output-options";
 
 // 创作台容器组件。仅负责状态编排与子组件接线，
 // 各子组件、hooks 与工具函数已拆分到同目录的 hooks / parts / utils / constants / types 下。
@@ -49,7 +49,7 @@ import type { CanvasNodeTarget } from "./parts/canvas-stage";
 import { SessionSidebar } from "./parts/session-sidebar";
 import { StudioModeSwitch } from "./parts/studio-mode-switch";
 import { isGenerationItem } from "./generation-item";
-import { getSizeSelectValue, toReusableGenerationConfig } from "./utils";
+import { getGenerationSourceImageUrls, getSizeSelectValue, toReusableGenerationConfig } from "./utils";
 import type {
   ChannelInfo,
   CustomProviderDraft,
@@ -209,8 +209,8 @@ function StudioWorkspace({
   const [customSizeMode, setCustomSizeMode] = useState(false);
   const [customWidth, setCustomWidth] = useState("2048");
   const [customHeight, setCustomHeight] = useState("2048");
-  const [quality, setQuality] = useState<GenerationQuality>("max");
-  const [outputFormat, setOutputFormat] = useState<GenerationOutputFormat>("png");
+  const [preferredQuality, setQuality] = useState<GenerationQuality>("max");
+  const [preferredFormat, setOutputFormat] = useState<GenerationOutputFormat>("png");
   const [outputCompression, setOutputCompression] = useState(100);
   const [moderation, setModeration] = useState<GenerationModeration>("auto");
   const [count, setCount] = useState(1);
@@ -394,6 +394,10 @@ function StudioWorkspace({
     return models;
   }, [customProvider.model, customProvider.models]);
   const activeModel = providerMode === "custom" ? customProvider.model : model;
+  const supportsAdvanced = supportsAdvancedImageOutput(activeModel);
+  const quality = !supportsAdvanced && preferredQuality === "max" ? "auto" : preferredQuality;
+  const outputFormat = !supportsAdvanced && preferredFormat === "gif" ? "png" : preferredFormat;
+  const canDownloadLocally = directDownloadEnabled && providerMode === "built_in" && supportsDirectImageDelivery(activeModel);
   const savedProviderConfigured = Boolean(savedProvider);
 
   type CustomProviderSubmitPayload = {
@@ -625,6 +629,11 @@ function StudioWorkspace({
 
   function startChatCommand(snapshot: GenerateSnapshot, clearInput: boolean) {
     if (commandRef.current) return;
+    // Never silently send locally requested output to site storage after a model switch.
+    if (snapshot.imageDelivery === "local" && !canDownloadLocally) {
+      setError("当前模型不支持下载到本地，请切换模型或选择保存到站点");
+      return;
+    }
     const request = beginRequest();
     if (!request) return;
     const draft = draftRef.current;
@@ -673,10 +682,6 @@ function StudioWorkspace({
       return;
     }
     setError(null);
-    if (imageDelivery === "local" && (providerMode !== "built_in" || !supportsDirectImageDelivery(activeModel))) {
-      setError("当前模型不支持下载到本地");
-      return;
-    }
     if (needsTurnstile && !challengeRef.current.token) {
       setError("请先完成人机验证");
       return;
@@ -867,7 +872,7 @@ function StudioWorkspace({
           if (!ticket || ticket.id !== canonical.id) throw new Error("无法开始本地下载，请重试");
           await downloadDirectImages(ticket, command.request.controller.signal);
         } catch (error) {
-          if (!command.request.controller.signal.aborted) {
+          if (isCurrentDraft(command)) {
             setError(error instanceof Error ? error.message : "本地下载失败，请重试");
           }
         }
@@ -1059,8 +1064,7 @@ function StudioWorkspace({
     }
   }
 
-  // 失败重试：使用原 generation 的 prompt + 当前选项重新触发，等价于用户手动重新填写一次。
-  // 注意：不复用原 sourceImageUrls（图生图）——参考图在原文件已不可用，重试时退回文生图。
+  // 重试保留原提示词和参考图顺序，模型与参数沿用当前选项。
   function handleRetryGeneration(target: GenerationItem) {
     if (target.status === "pending" || commandRef.current) return;
     if (!currentUser) {
@@ -1078,13 +1082,19 @@ function StudioWorkspace({
       setError(customProviderResult.error);
       return;
     }
+    const editing = target.generationType === "image_to_image";
+    const sources = editing ? getGenerationSourceImageUrls(target) : [];
+    if (editing && !sources.length) {
+      setError("原参考图已不可用，请重新上传后再生成");
+      return;
+    }
     const snapshot: GenerateSnapshot = {
       imageDelivery,
       challenge: { ...challengeRef.current },
       needsTurnstile,
-      count,
+      count: editing ? 1 : count,
       customProvider: customProviderResult.payload,
-      generationType: "text_to_image",
+      generationType: editing ? "image_to_image" : "text_to_image",
       model: activeModel,
       moderation,
       negativePrompt,
@@ -1093,8 +1103,9 @@ function StudioWorkspace({
       prompt: target.prompt,
       providerMode,
       quality,
-      // 重试不带原参考图：用户如想图生图重试，可用气泡内"加入编辑"再重发。
-      referenceImages: [],
+      referenceImages: sources.map((url, index) => ({
+        file: null, id: target.id + "_retry_" + index, previewUrl: url, sourceUrl: url,
+      })),
       replaceGenerationId: target.id,
       customProviderBaseUrl: customProvider.baseUrl.trim(),
       customProviderLabel: customProvider.label.trim() || "我的 API",
@@ -1301,7 +1312,7 @@ function StudioWorkspace({
             onToggleSettings: () => setShowSettings((current) => !current),
             imageDelivery,
             onChangeImageDelivery: directDownloadEnabled ? setImageDelivery : undefined,
-            canDownloadLocally: providerMode === "built_in" && supportsDirectImageDelivery(activeModel),
+            canDownloadLocally,
             channels,
             selectedChannelId,
             onChangeChannel: handleChannelChange,

@@ -47,6 +47,9 @@ function createJob(input: Partial<GenerationAdminJob> = {}): GenerationAdminJob 
     aspectRatio: null,
     id: "job_1",
     handoffState: null,
+    localDeliveryHash: null,
+    localDeliveryExpiresAt: null,
+    localOutputCount: null,
     images: [
       {
         createdAt: now,

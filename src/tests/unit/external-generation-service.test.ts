@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   mockAssertApiRateLimit,
@@ -63,7 +63,15 @@ vi.mock("@/lib/storage/persist-generated-image", () => ({
 
 import { runExternalGeneration } from "@/lib/generation/external-api";
 
+const quota = { checkedIn: true, dailyUsed: 0, permanentRemaining: 0, active: 0 };
 const tx = {
+  $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+    const sql = strings.join(" ");
+    if (sql.includes("FOR UPDATE")) return [];
+    if (sql.includes("WITH reservations AS")) return [quota];
+    throw new Error("Unexpected query: " + sql);
+  }),
+  imageQuotaReservation: { create: vi.fn() },
   $executeRaw: vi.fn().mockResolvedValue(1),
   generationJob: {
     create: mockCreateGenerationJob,
@@ -75,10 +83,12 @@ const tx = {
 
 describe("外部 API 生成服务", () => {
   beforeEach(() => {
-    process.env.AUTH_SECRET = "unit-test-secret";
-    process.env.DATABASE_URL = "postgresql://user:pass@localhost:5432/test";
-    process.env.EXTERNAL_GENERATION_POLL_INTERVAL_MS = "1";
-    process.env.EXTERNAL_GENERATION_WAIT_TIMEOUT_SECONDS = "1";
+    vi.stubEnv("AUTH_SECRET", "unit-test-secret");
+    vi.stubEnv("DATABASE_URL", "postgresql://user:pass@127.0.0.1:1/test");
+    vi.stubEnv("EXTERNAL_GENERATION_POLL_INTERVAL_MS", "1");
+    vi.stubEnv("EXTERNAL_GENERATION_WAIT_TIMEOUT_SECONDS", "1");
+    quota.dailyUsed = 0;
+    tx.imageQuotaReservation.create.mockClear();
 
     mockAssertApiRateLimit.mockReset();
     mockCreateGenerationJob.mockReset();
@@ -128,6 +138,8 @@ describe("外部 API 生成服务", () => {
     ]);
   });
 
+  afterEach(() => vi.unstubAllEnvs());
+
   it("按请求模型匹配渠道并交给 Worker", async () => {
     await runExternalGeneration({
       apiKeyId: "key_1",
@@ -148,7 +160,7 @@ describe("外部 API 生成服务", () => {
     expect(mockCreateGenerationJob).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          creditsSpent: 7,
+          creditsSpent: 0,
           model: "seedream-pro",
           providerChannelId: "channel_2",
           seed: 12345,
@@ -157,6 +169,13 @@ describe("外部 API 生成服务", () => {
         }),
       }),
     );
+    expect(tx.imageQuotaReservation.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        jobId: mockCreateGenerationJob.mock.calls[0][0].data.id, userId: "user_1", apiKeyId: "key_1",
+        dailyCount: 1, permanentCount: 0,
+      }),
+    });
+    expect(mockUserUpdateMany).not.toHaveBeenCalled();
     expect(mockTopLevelGenerationJobUpdate).toHaveBeenCalledWith({
       where: { id: "job_1" },
       data: { workerManaged: true },
@@ -219,8 +238,8 @@ describe("外部 API 生成服务", () => {
     });
   });
 
-  it("积分不足时不保存参考图，也不开放 Worker", async () => {
-    mockUserUpdateMany.mockResolvedValue({ count: 0 });
+  it("生图次数不足时不保存参考图，也不开放 Worker", async () => {
+    quota.dailyUsed = 50;
 
     await expect(
       runExternalGeneration({
@@ -243,7 +262,9 @@ describe("外部 API 生成服务", () => {
         },
         user: { credits: 0, id: "user_1" },
       }),
-    ).rejects.toThrow("积分不足");
+    ).rejects.toThrow("生图次数不足");
+    expect(tx.imageQuotaReservation.create).not.toHaveBeenCalled();
+    expect(mockCreateGenerationJob).not.toHaveBeenCalled();
 
     expect(mockPersistGeneratedImage).not.toHaveBeenCalled();
     expect(mockTopLevelGenerationJobUpdate).not.toHaveBeenCalled();

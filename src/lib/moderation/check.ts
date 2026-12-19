@@ -1,6 +1,7 @@
 import "server-only";
 
 import { db } from "@/lib/db";
+import { recordModerationRiskEvent } from "@/lib/risk/engine";
 import { resolveModerationConfig } from "@/lib/moderation/config";
 import { detectManagedImageMime } from "@/lib/storage/managed-image-storage";
 import { matchSensitiveWords } from "@/lib/moderation/sensitive-words";
@@ -42,7 +43,7 @@ export async function checkGenerationInput(
   if (cfg.sensitiveWordsEnabled) {
     const hits = matchSensitiveWords(input.prompt, input.negativePrompt);
     if (hits.length > 0) {
-      await db.contentReview.create({
+      const review = await db.contentReview.create({
         data: {
           category: hits[0]?.category ?? null,
           hitWords: Array.from(new Set(hits.map((hit) => hit.word))),
@@ -52,6 +53,10 @@ export async function checkGenerationInput(
           userId: input.userId,
         },
       });
+      await recordModerationRiskEvent({
+        userId: input.userId, sourceJobId: review?.id, reason: MODERATION_BLOCK_MESSAGE,
+        metadata: { kind: "sensitive_word", hitWords: hits.map((hit) => hit.word) },
+      }).catch(() => undefined);
       return { allowed: false, message: MODERATION_BLOCK_MESSAGE };
     }
   }
@@ -64,7 +69,7 @@ export async function checkGenerationInput(
       const references = (await input.references?.()) ?? [];
       const outcome = await callModerationAi(cfg, input.prompt ?? "", references);
       if (outcome.blocked) {
-        await db.contentReview.create({
+        const review = await db.contentReview.create({
           data: {
             aiModel: cfg.aiModel,
             aiScore: outcome.score,
@@ -75,6 +80,10 @@ export async function checkGenerationInput(
             userId: input.userId,
           },
         });
+        await recordModerationRiskEvent({
+          userId: input.userId, sourceJobId: review?.id, reason: MODERATION_BLOCK_MESSAGE,
+          metadata: { kind: "ai_moderation", score: outcome.score, category: outcome.category },
+        }).catch(() => undefined);
         return { allowed: false, message: MODERATION_BLOCK_MESSAGE };
       }
     } catch (error) {

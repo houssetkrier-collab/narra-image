@@ -46,7 +46,10 @@ const { jobs, transaction } = vi.hoisted(() => ({
 const tx = { h3VideoJob: { create: jobs.create, updateManyAndReturn: vi.fn() } };
 
 vi.mock("next/server", () => ({ after: vi.fn() }));
-vi.mock("@/lib/db", () => ({ db: { h3VideoJob: jobs, $transaction: transaction } }));
+const riskGate = vi.hoisted(() => ({ user: vi.fn(), state: vi.fn() }));
+
+vi.mock("@/lib/db", () => ({ db: {
+    user: { findUnique: riskGate.user }, userRiskState: { findUnique: riskGate.state }, h3VideoJob: jobs, $transaction: transaction } }));
 vi.mock("@/lib/moderation/check", () => ({ checkGenerationInput: vi.fn(async () => ({ allowed: true })) }));
 vi.mock("@/lib/h3-video/client", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/h3-video/client")>(),
@@ -172,6 +175,19 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("H3 video risk enforcement", () => {
+  it("blocks cooldown before upstream calls or quota reservation", async () => {
+    riskGate.state.mockResolvedValue({ cooldownUntil: new Date(Date.now() + 60_000) });
+    await expect(submitH3VideoJob({ userId: "owner", isAdmin: false, body: {} as never })).rejects.toMatchObject({ code: "USER_RISK_COOLDOWN", status: 429 });
+    expect(reserveVideoQuota).not.toHaveBeenCalled(); expect(createH3Job).not.toHaveBeenCalled(); expect(getH3VideoConfig).not.toHaveBeenCalled();
+  });
+  it("blocks bans before reserving quota", async () => {
+    riskGate.user.mockResolvedValue({ bannedAt: new Date() });
+    await expect(submitH3VideoJob({ userId: "owner", isAdmin: false, body: {} as never })).rejects.toMatchObject({ code: "USER_BANNED", status: 403 });
+    expect(reserveVideoQuota).not.toHaveBeenCalled(); expect(transaction).not.toHaveBeenCalled();
+  });
+});
 
 describe("H3 video job serialization", () => {
   it("uses the current R2 config instead of a stale database URL", () => {

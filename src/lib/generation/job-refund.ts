@@ -2,6 +2,7 @@ import "server-only";
 
 import { GenerationStatus, type Prisma } from "@prisma/client";
 
+import { expireDirectImageJobs, expiredDirectFilter } from "@/lib/generation/direct-image-expiry";
 import { db } from "@/lib/db";
 import {
   type GenerationErrorCode,
@@ -193,7 +194,9 @@ export async function failStalePendingGenerationJobs({
   const staleJobs = await db.generationJob.findMany({
     where: {
       OR: [
+        expiredDirectFilter(now),
         {
+          localDeliveryExpiresAt: null,
           contractVersion: { lt: 1 },
           createdAt: {
             lt: cutoff,
@@ -201,6 +204,7 @@ export async function failStalePendingGenerationJobs({
           status: GenerationStatus.PENDING,
         },
         {
+          localDeliveryExpiresAt: null,
           contractVersion: { lt: 1 },
           lockedAt: {
             lt: cutoff,
@@ -223,6 +227,7 @@ export async function failStalePendingGenerationJobs({
     select: {
       id: true,
       status: true,
+      localDeliveryExpiresAt: true,
     },
     orderBy: {
       createdAt: "asc",
@@ -231,8 +236,9 @@ export async function failStalePendingGenerationJobs({
   });
 
   const results = await Promise.all(
-    staleJobs.map((job) =>
-      failGenerationJobAndRefund({
+    staleJobs.map((job) => job.localDeliveryExpiresAt
+      ? expireDirectImageJobs(db, { id: job.id }, now)
+      : failGenerationJobAndRefund({
         allowedStatuses: [job.status],
         ...(job.status === GenerationStatus.PENDING
           ? { createdBefore: cutoff }

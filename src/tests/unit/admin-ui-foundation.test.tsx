@@ -14,6 +14,7 @@ vi.mock("next/navigation", () => ({
 import { AdminFrame } from "@/components/admin/admin-frame";
 import {
   ADMIN_NAV_GROUPS,
+  ADMIN_COMMAND_ITEMS,
   isAdminNavItemActive,
   resolveAdminBreadcrumb,
 } from "@/components/admin/constants";
@@ -23,6 +24,7 @@ import { AdminConfirmDialog } from "@/components/admin/ui/admin-modal";
 import { AdminSwitch } from "@/components/admin/ui/admin-switch";
 import { AdminTabs } from "@/components/admin/ui/admin-tabs";
 import { AdminToastProvider } from "@/components/admin/ui/admin-toast-provider";
+import { ModerationNavTabs } from "@/components/admin/moderation/moderation-nav-tabs";
 
 function ToastTriggerHarness() {
   const toast = useAdminToast();
@@ -37,6 +39,19 @@ function ToastTriggerHarness() {
 }
 
 describe("后台基础 UI 原语与路由契约", () => {
+  it("集成风控子页的面包屑、导航和检索关键词", () => {
+    expect(resolveAdminBreadcrumb("/admin/moderation/risk")).toEqual({
+      sectionCode: "MODERATION / RISK", title: "风控引擎与处置中心",
+      items: [{ href: "/admin", label: "管理台" }, { href: "/admin/moderation", label: "内容风控" }, { label: "风控引擎与处置" }],
+    });
+    for (const keyword of ["风控", "冷却", "白名单"]) {
+      expect(ADMIN_COMMAND_ITEMS.some((item) => item.href === "/admin/moderation/risk" && item.keywords.includes(keyword))).toBe(true);
+    }
+    render(<ModerationNavTabs activePath="/admin/moderation/risk" />);
+    const links = screen.getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/admin/moderation", "/admin/moderation/risk", "/admin/settings/moderation"]);
+    expect(screen.getByRole("link", { name: "风控引擎与处置" })).toHaveAttribute("aria-current", "page");
+  });
   it("准确解析全部关键后台路由的多级面包屑（修复 /admin/moderation 与设置子页）", () => {
     expect(resolveAdminBreadcrumb("/admin").title).toBe("控制台概览");
     expect(resolveAdminBreadcrumb("/admin/moderation")).toMatchObject({

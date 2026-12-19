@@ -1,3 +1,5 @@
+import { assertUserGenerationAllowed } from "@/lib/risk/engine";
+import { isRiskEnforcementError } from "@/lib/risk/contracts";
 import { parseExternalImageEditRequest } from "@/lib/external-api/image-edits";
 import { formatImageGenerationData } from "@/lib/external-api/images";
 import {
@@ -18,6 +20,7 @@ import { getRequestAppOrigin } from "@/lib/server/request-origin";
 export async function POST(request: Request) {
   try {
     const auth = await requireApiUser(request);
+    await assertUserGenerationAllowed(auth.user.id);
     const { body, sourceImages } = await parseExternalImageEditRequest(request);
 
     // 内容审核：敏感词 / AI 命中则阻断（与 WEB 相同策略，防绕过）
@@ -89,6 +92,10 @@ export async function POST(request: Request) {
       };
     });
   } catch (error) {
-    return openAiError(error);
+    const response = openAiError(error);
+    if (isRiskEnforcementError(error) && error.retryAfterSeconds !== null) {
+      response.headers.set("Retry-After", String(error.retryAfterSeconds));
+    }
+    return response;
   }
 }

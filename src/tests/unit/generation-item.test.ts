@@ -29,6 +29,7 @@ describe("generation UI DTO guard", () => {
 
   it.each([
     { id: "" }, { id: "  " }, { id: [] }, { conversationId: {} },
+    { localOutputCount: -1 }, { localOutputCount: 2 }, { localOutputCount: "1" }, { localOutputCount: 0.5 },
     { count: 0 }, { count: 1.5 }, { count: Number.NaN }, { creditsSpent: Number.POSITIVE_INFINITY },
     { createdAt: "not-a-date" }, { updatedAt: "not-a-date" }, { completedAt: {} },
     { status: ["succeeded"] }, { status: "unknown" }, { providerMode: ["custom"] }, { generationType: ["text_to_image"] },

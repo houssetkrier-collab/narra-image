@@ -5,6 +5,7 @@ import type { H3VideoJob, Prisma } from "@prisma/client";
 import { after } from "next/server";
 
 import { db } from "@/lib/db";
+import { assertUserGenerationAllowed } from "@/lib/risk/engine";
 import { checkGenerationInput } from "@/lib/moderation/check";
 import {
   buildH3CreateJobPayload,
@@ -365,6 +366,7 @@ export async function submitH3VideoJob(input: {
   isAdmin: boolean;
   body: H3CreateJobInput;
 }): Promise<{ job: H3VideoJobDTO; quota: VideoQuotaSummary }> {
+  await assertUserGenerationAllowed(input.userId);
   const config = await getH3VideoConfig();
   assertH3Available(config, input.isAdmin);
 

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -178,7 +179,10 @@ function DefaultMobileNav({
                         className="relative flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-[var(--surface-strong)] shadow-sm hover:border-[var(--accent)] transition-colors"
                       >
                         {currentUser.avatarUrl ? (
-                          <img
+                          <Image
+                            unoptimized
+                            width={44}
+                            height={44}
                             src={getThumbUrl(currentUser.avatarUrl, 64)}
                             alt="头像"
                             className="size-full object-cover"

@@ -33,8 +33,13 @@ const {
   mockSavedProviderFindUnique: vi.fn(),
 }));
 
+const riskGate = vi.hoisted(() => ({ user: vi.fn(), state: vi.fn(), session: vi.fn() }));
+
+vi.mock("@/lib/auth/session", () => ({ readSession: riskGate.session }));
+
 vi.mock("@/lib/db", () => ({
   db: {
+    user: { findUnique: riskGate.user }, userRiskState: { findUnique: riskGate.state },
     $transaction: mockDbTransaction,
     $queryRaw: mockRawQuery,
     conversation: { findFirst: mockConversationFindFirst },
@@ -169,6 +174,7 @@ describe("生成接口安全校验顺序", () => {
   afterEach(() => { vi.restoreAllMocks(); });
   beforeEach(() => {
     vi.clearAllMocks();
+    riskGate.user.mockReset(); riskGate.state.mockReset(); riskGate.session.mockReset().mockResolvedValue(null);
     mockRawQuery.mockImplementation(async (query: Prisma.Sql) => {
       if (query.text !== "SELECT image_resolve_url($1::text,$2::text) AS result" || query.values[1] !== null) {
         throw new Error("Unexpected generation-security fixture query");
@@ -188,6 +194,31 @@ describe("生成接口安全校验顺序", () => {
     });
     mockRequireTurnstile.mockResolvedValue(undefined);
     mockCheckGenerationInput.mockResolvedValue({ allowed: true });
+  });
+
+  it("enforces risk cooldown independently of moderation before uploads and quota reservation", async () => {
+    mockParseGenerateRequest.mockResolvedValue(buildRequestBody());
+    riskGate.state.mockResolvedValue({ cooldownUntil: new Date(Date.now() + 60_000) });
+    const response = await POST(new Request("https://example.com/api/generate", { method: "POST" }));
+    expect(response.status).toBe(429); expect(response.headers.get("Retry-After")).toMatch(/^[1-9]\d*$/);
+    expect(await response.json()).toMatchObject({ code: "USER_RISK_COOLDOWN" });
+    expect(mockCheckGenerationInput).not.toHaveBeenCalled(); expect(mockPersistGeneratedImage).not.toHaveBeenCalled();
+    expect(mockDbTransaction).not.toHaveBeenCalled();
+  });
+  it("returns ban-specific 403 when the shared user loader hides a banned session", async () => {
+    mockRequireCurrentUserRecord.mockRejectedValueOnce(new Error("????"));
+    riskGate.session.mockResolvedValue({ userId: "user_1", role: "user" });
+    riskGate.user.mockResolvedValue({ bannedAt: new Date() });
+    const response = await POST(new Request("https://example.com/api/generate", { method: "POST" }));
+    expect(response.status).toBe(403); expect(await response.json()).toMatchObject({ code: "USER_BANNED" });
+    expect(mockParseGenerateRequest).not.toHaveBeenCalled(); expect(mockDbTransaction).not.toHaveBeenCalled();
+  });
+
+  it("rejects banned users with 403 before generation", async () => {
+    mockParseGenerateRequest.mockResolvedValue(buildRequestBody()); riskGate.user.mockResolvedValue({ bannedAt: new Date() });
+    const response = await POST(new Request("https://example.com/api/generate", { method: "POST" }));
+    expect(response.status).toBe(403); expect(await response.json()).toMatchObject({ code: "USER_BANNED" });
+    expect(mockDbTransaction).not.toHaveBeenCalled();
   });
 
   it.each(["text_to_video", "image_to_video"])("拒绝已下线的 %s 请求", async (generationType) => {
@@ -300,6 +331,31 @@ describe("生成接口安全校验顺序", () => {
     });
     expect(mockPersistGeneratedImage).not.toHaveBeenCalled();
     expect(mockDbTransaction).not.toHaveBeenCalled();
+  });
+
+  it("混排站内图和本地文件时保留顺序与重复位置", async () => {
+    const { parseGenerateRequest } = await vi.importActual<typeof import("@/lib/generation/parse-generate-request")>(
+      "@/lib/generation/parse-generate-request",
+    );
+    const form = new FormData();
+    const url = "https://app.unit.invalid/media/images/" + "a".repeat(64);
+    const upload = "https://app.unit.invalid/media/images/" + "b".repeat(64);
+    form.append("model", "gpt-image-1");
+    form.append("prompt", "参考图 1 的颜色，参考图 2 的构图");
+    form.append("referenceImageUrls", url);
+    form.append("referenceImages", new File(["bytes"], "middle.png", { type: "image/png" }));
+    form.append("referenceImageUrls", url);
+    mockParseGenerateRequest.mockResolvedValue(await parseGenerateRequest(form));
+    mockPersistGeneratedImage.mockResolvedValue(upload);
+    vi.spyOn(ImageRepository.prototype, "getByToken").mockResolvedValue(readyManagedInput());
+    vi.spyOn(ImageRepository.prototype, "registerAlias").mockResolvedValue(undefined);
+    const create = vi.fn(async ({ data }) => ({ ...data, id: "job", images: [], videos: [] }));
+    mockDbTransaction.mockImplementation((operation) => operation({
+      $executeRaw: vi.fn(), $queryRaw: mockRawQuery, generationJob: { create }, imageUrlAlias: { findMany: async () => [] },
+    }));
+    const response = await POST(new Request("https://app.unit.invalid/api/generate", { method: "POST" }));
+    expect(response.status).toBe(200);
+    expect(create.mock.calls[0][0].data.sourceImageUrls).toEqual([url, upload, url]);
   });
 
   it.each([false, true])("规范 token 输入在提交事务内绑定，清理竞态=%s", async (cleanedBeforeCommit) => {

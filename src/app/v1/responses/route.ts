@@ -1,3 +1,5 @@
+import { assertUserGenerationAllowed } from "@/lib/risk/engine";
+import { isRiskEnforcementError } from "@/lib/risk/contracts";
 import { NextResponse } from "next/server";
 
 import {
@@ -18,6 +20,7 @@ import { externalResponsesSchema } from "@/lib/validators";
 export async function POST(request: Request) {
   try {
     const auth = await requireApiUser(request);
+    await assertUserGenerationAllowed(auth.user.id);
     const body = externalResponsesSchema.parse(await parseJsonBody(request));
     const parsed = await parseResponsesGenerationInput(body);
     const moderation = await checkGenerationInput({
@@ -89,7 +92,11 @@ export async function POST(request: Request) {
 
     return NextResponse.json(await createPayload());
   } catch (error) {
-    return openAiError(error);
+    const response = openAiError(error);
+    if (isRiskEnforcementError(error) && error.retryAfterSeconds !== null) {
+      response.headers.set("Retry-After", String(error.retryAfterSeconds));
+    }
+    return response;
   }
 }
 

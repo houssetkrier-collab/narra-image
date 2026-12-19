@@ -32,26 +32,37 @@ function loadScript(): Promise<void> {
   if (window.turnstile) return Promise.resolve();
   if (scriptPromise) return scriptPromise;
 
-  scriptPromise = new Promise((resolve, reject) => {
+  scriptPromise = new Promise<void>((resolve, reject) => {
     const existing = document.querySelector<HTMLScriptElement>(
-      `script[src^="https://challenges.cloudflare.com/turnstile/v0/api.js"]`,
+      'script[src^="https://challenges.cloudflare.com/turnstile/v0/api.js"]',
     );
-    if (existing) {
-      if (window.turnstile) {
-        resolve();
-        return;
-      }
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(new Error("脚本加载失败")), { once: true });
-      return;
+    const script = existing ?? document.createElement("script");
+    const timeout = window.setTimeout(failed, 20_000);
+    function cleanup() {
+      window.clearTimeout(timeout);
+      script.removeEventListener("load", loaded);
+      script.removeEventListener("error", failed);
     }
-    const script = document.createElement("script");
-    script.src = SCRIPT_URL;
-    script.async = true;
-    script.defer = true;
-    script.addEventListener("load", () => resolve(), { once: true });
-    script.addEventListener("error", () => reject(new Error("脚本加载失败")), { once: true });
-    document.head.appendChild(script);
+    function failed() {
+      cleanup();
+      script.remove();
+      reject(new Error("人机验证加载失败"));
+    }
+    function loaded() {
+      if (!window.turnstile) return failed();
+      cleanup();
+      resolve();
+    }
+    script.addEventListener("load", loaded);
+    script.addEventListener("error", failed);
+    if (!existing) {
+      script.src = SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+  }).finally(() => {
+    scriptPromise = null;
   });
 
   return scriptPromise;
@@ -88,6 +99,7 @@ export function TurnstileWidget({
   const widgetIdRef = useRef<string | null>(null);
   const callbacksRef = useRef({ onVerify, onExpire, onError });
   const [status, setStatus] = useState<TurnstileStatus>("loading");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     callbacksRef.current = { onVerify, onExpire, onError };
@@ -97,8 +109,8 @@ export function TurnstileWidget({
     reset() {
       if (widgetIdRef.current && window.turnstile) {
         window.turnstile.reset(widgetIdRef.current);
+        setStatus("ready");
       }
-      setStatus("ready");
     },
   }), []);
 
@@ -119,14 +131,17 @@ export function TurnstileWidget({
           theme,
           size,
           callback: (token) => {
+            if (cancelled) return;
             setStatus("verified");
             callbacksRef.current.onVerify(token);
           },
           "expired-callback": () => {
+            if (cancelled) return;
             setStatus("expired");
             callbacksRef.current.onExpire?.();
           },
           "error-callback": () => {
+            if (cancelled) return;
             setStatus("error");
             callbacksRef.current.onError?.();
           },
@@ -136,7 +151,7 @@ export function TurnstileWidget({
       .catch(() => {
         if (!cancelled) {
           setStatus("error");
-          onError?.();
+          callbacksRef.current.onError?.();
         }
       });
 
@@ -151,7 +166,7 @@ export function TurnstileWidget({
       }
       widgetIdRef.current = null;
     };
-  }, [siteKey, theme, size]);
+  }, [siteKey, theme, size, attempt]);
 
   return (
     <div className={className}>
@@ -170,7 +185,10 @@ export function TurnstileWidget({
       {status === "error" && (
         <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-600">
           <ShieldAlert className="size-4" />
-          <span>验证加载失败，请刷新页面重试</span>
+          <span>人机验证加载失败</span>
+          <button type="button" className="font-semibold underline" onClick={() => setAttempt((value) => value + 1)}>
+            重新加载验证
+          </button>
         </div>
       )}
       {status === "expired" && (

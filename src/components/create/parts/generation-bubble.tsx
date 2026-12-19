@@ -60,6 +60,7 @@ export function GenerationBubble({
 }: GenerationBubbleProps) {
   const sourceUrls = getGenerationSourceImageUrls(generation);
   const durationLabel = formatDuration(generation.durationMs);
+  const delivered = generation.localOutputCount ?? 0;
   // 仅当这条记录是"当场等出来的"（挂载时还在 pending）才播结果入场动画；
   // 历史记录初次挂载直接静态呈现，避免整个列表集体重放。
   // 挂载时捕获初始是否已是 pending，避免渲染期读取 ref（react-hooks 规则）。
@@ -137,8 +138,13 @@ export function GenerationBubble({
                 </button>
               )}
             </div>
-          ) : (generation.localOutputCount ?? 0) > 0 ? (
-            <p className="text-sm text-[var(--ink-soft)]">本地下载 · {generation.localOutputCount} 张</p>
+          ) : delivered > 0 ? (
+            <p className="text-sm text-[var(--ink-soft)]">
+              本地下载 · {delivered} 张
+              {delivered < generation.count && (
+                <span className="ml-2">其余 {generation.count - delivered} 张未计费</span>
+              )}
+            </p>
           ) : generation.images.length > 0 ? (
             <motion.div
               className="space-y-3"
@@ -266,7 +272,7 @@ export function GenerationBubble({
                   type="button"
                   onClick={() => onRetry(generation)}
                   className="inline-flex w-fit items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                  title="用相同提示词与参数重新发起生成"
+                  title="保留原提示词和参考图，按当前设置重试"
                 >
                   <RotateCcw className="size-3.5" />
                   重试

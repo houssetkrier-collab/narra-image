@@ -11,11 +11,9 @@ import { resolveManagedImageUrl } from "@/lib/storage/managed-image-storage";
 
 const CLAIM_TTL_MS = 2 * 60 * 1000;
 const RUN_TTL_MS = 12 * 60 * 1000;
-const TIMED_OUT = "本地下载任务已超时";
 
 export function getDirectImageRelay() {
-  const configured = process.env.DIRECT_IMAGE_RELAY_URL;
-  const secret = process.env.DIRECT_IMAGE_RELAY_SECRET;
+  const { DIRECT_IMAGE_RELAY_URL: configured, DIRECT_IMAGE_RELAY_SECRET: secret } = getEnv();
   if (!configured || !secret || !/^[0-9a-f]{64}$/.test(secret)) return null;
   try {
     const url = new URL(configured);
@@ -40,17 +38,6 @@ function hash(value: string) {
 export function newDirectImageTicket(now = new Date()) {
   const token = randomBytes(32).toString("base64url");
   return { token, hash: hash(token).toString("hex"), expiresAt: new Date(now.getTime() + CLAIM_TTL_MS) };
-}
-
-export async function expireDirectImageJobs(userId: string, now = new Date()) {
-  await db.generationJob.updateMany({
-    where: {
-      userId,
-      localDeliveryExpiresAt: { lte: now },
-      status: { in: [GenerationStatus.PENDING, GenerationStatus.PROCESSING] },
-    },
-    data: { status: GenerationStatus.FAILED, completedAt: now, errorMessage: TIMED_OUT, lockedAt: null },
-  });
 }
 
 export async function claimDirectImageJob(id: string, token: string, now = new Date()) {

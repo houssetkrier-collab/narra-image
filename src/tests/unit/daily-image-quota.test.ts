@@ -34,6 +34,22 @@ describe("生图额度", () => {
     expect(tx.create).toHaveBeenCalledWith({ data: expect.objectContaining({ dailyCount: 0, permanentCount: 1 }) });
   });
 
+  it("直传超时后先结算并重新读取额度，允许继续使用释放的名额", async () => {
+    const tx = transaction(true, 50, 0, 2);
+    const expire = vi.fn().mockResolvedValue({ count: 1 });
+    Object.assign(tx.client, { generationJob: { updateMany: expire } });
+    tx.query.mockReset().mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ checkedIn: true, active: 2, dailyUsed: 50, permanentRemaining: 0, expiredDirect: true }])
+      .mockResolvedValueOnce([{ checkedIn: true, active: 1, dailyUsed: 49, permanentRemaining: 0, expiredDirect: false }]);
+    await reserveImageQuota(tx.client, "user", 1, "new-job", { now });
+    expect(expire).toHaveBeenCalledWith({
+      where: { userId: "user", localDeliveryExpiresAt: { lte: now }, status: { in: ["PENDING", "PROCESSING"] } },
+      data: expect.objectContaining({ status: "FAILED", completedAt: now, lockedAt: null }),
+    });
+    expect(expire).toHaveBeenCalledBefore(tx.create);
+    expect(tx.create).toHaveBeenCalledWith({ data: expect.objectContaining({ dailyCount: 1, permanentCount: 0 }) });
+  });
+
   it("次数不足或任务达到并发上限时拒绝整个请求", async () => {
     const noBalance = transaction(false, 0, 0);
     await expect(reserveImageQuota(noBalance.client, "user", 1, "job")).rejects.toBeInstanceOf(DailyImageLimitError);

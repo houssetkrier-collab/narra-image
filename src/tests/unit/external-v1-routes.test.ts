@@ -20,8 +20,16 @@ const {
   mockRunViaGateway: vi.fn(),
 }));
 
+const riskGate = vi.hoisted(() => ({ user: vi.fn(), state: vi.fn() }));
+
+vi.mock("@/lib/env", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/env")>();
+  return { ...original, getEnv: () => original.parseEnv() };
+});
+
 vi.mock("@/lib/db", () => ({
   db: {
+    user: { findUnique: riskGate.user }, userRiskState: { findUnique: riskGate.state },
     generationJob: {
       findFirst: mockFindGeneration,
     },
@@ -140,6 +148,7 @@ function multipartRequest(path: string, formData: FormData) {
 
 describe("OpenAI 兼容外部 API", () => {
   beforeEach(() => {
+    riskGate.user.mockReset(); riskGate.state.mockReset();
     process.env.AUTH_SECRET = "unit-test-secret";
     process.env.DATABASE_URL = "postgresql://user:pass@localhost:5432/test";
     process.env.GATEWAY_ENABLED = "false";
@@ -180,6 +189,26 @@ describe("OpenAI 兼容外部 API", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["images/generations", imagePost], ["images/edits", imageEditPost],
+    ["chat/completions", chatPost], ["responses", responsesPost],
+  ] as const)("/v1/%s enforces cooldown before moderation, parsing, streaming or generation", async (path, handler) => {
+    riskGate.state.mockResolvedValue({ cooldownUntil: new Date(Date.now() + 60_000), cooldownReason: "risk" });
+    const response = await handler(jsonRequest(`/v1/${path}`, { stream: true }));
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toMatch(/^[1-9]\d*$/);
+    expect(await response.json()).toMatchObject({ error: { code: "USER_RISK_COOLDOWN" } });
+    expect(mockCheckGenerationInput).not.toHaveBeenCalled();
+    expect(mockRunExternalGeneration).not.toHaveBeenCalled(); expect(mockRunViaGateway).not.toHaveBeenCalled();
+  });
+  it.each([imagePost, imageEditPost, chatPost, responsesPost])("rejects banned API users with 403", async (handler) => {
+    riskGate.user.mockResolvedValue({ bannedAt: new Date() });
+    const response = await handler(jsonRequest("/v1/test", {}));
+    expect(response.status).toBe(403); expect(response.headers.has("Retry-After")).toBe(false);
+    expect(await response.json()).toMatchObject({ error: { code: "USER_BANNED" } });
+    expect(mockRunExternalGeneration).not.toHaveBeenCalled();
   });
 
   it("/v1/images/generations 返回图片生成结果", async () => {

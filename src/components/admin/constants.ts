@@ -393,6 +393,14 @@ const BREADCRUMB_MAP: Array<{
     },
   },
   {
+    match: (p) => p === "/admin/moderation/risk" || p.startsWith("/admin/moderation/risk/"),
+    trail: {
+      items: [{ href: "/admin", label: "管理台" }, { href: "/admin/moderation", label: "内容风控" }, { label: "风控引擎与处置" }],
+      sectionCode: "MODERATION / RISK",
+      title: "风控引擎与处置中心",
+    },
+  },
+  {
     match: (p) => p.startsWith("/admin/moderation"),
     trail: {
       items: [{ href: "/admin", label: "管理台" }, { label: "内容风控" }],
@@ -460,6 +468,11 @@ export type AdminCommandItem = {
 };
 
 export const ADMIN_COMMAND_ITEMS: AdminCommandItem[] = [
+  {
+    id: "moderation-risk", href: "/admin/moderation/risk", icon: ShieldCheck,
+    label: "风控引擎与处置", group: "内容风控", description: "自动风控策略、冷却、白名单与审计流水",
+    keywords: ["风控", "冷却", "白名单", "risk"],
+  },
   ...ADMIN_NAV_GROUPS.flatMap((group) =>
     group.items.map((item) => ({
       description: `前往${group.label} · ${item.label}`,

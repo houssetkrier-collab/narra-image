@@ -141,6 +141,8 @@ model User {
   canvases             Canvas[]
   canvasImports        CanvasImportAsset[]
   canvasRuns           CanvasRun[]
+  riskState            UserRiskState?
+  riskEvents           RiskEvent[]
 
   @@index([oauthProvider, oauthId])
 }
@@ -1296,4 +1298,64 @@ model H3VideoJob {
 
   @@index([userId, createdAt])
   @@index([status, updatedAt])
+}
+
+
+model RiskPolicyConfig {
+  id                          String   @id @default(cuid())
+  scope                       String   @unique @default("default")
+  isEnabled                   Boolean  @default(true)
+  autoActionEnabled           Boolean  @default(true)
+  windowHours                 Int      @default(24)
+  nsfwWarnThreshold           Int      @default(2)
+  nsfwCooldownThreshold       Int      @default(3)
+  nsfwCooldownMinutes         Int      @default(60)
+  nsfwBanThreshold            Int      @default(6)
+  failRateMinJobs              Int      @default(12)
+  failRateThreshold           Float    @default(0.75)
+  failRateCooldownMinutes     Int      @default(30)
+  sharedIpAlertThreshold      Int      @default(3)
+  customGuardrailKeywords     String[] @default([])
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+}
+
+model UserRiskState {
+  userId          String    @id
+  exempt          Boolean   @default(false)
+  exemptReason    String?
+  exemptById      String?
+  exemptAt        DateTime?
+  cooldownUntil   DateTime?
+  cooldownReason  String?
+  banReason       String?
+  banSource       String?
+  strikeResetAt   DateTime?
+  riskScore       Int       @default(0)
+  lastEvaluatedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([cooldownUntil])
+  @@index([exempt])
+}
+
+model RiskEvent {
+  id          String   @id @default(cuid())
+  userId      String
+  kind        String
+  severity    String
+  actionTaken String
+  reason      String
+  sourceJobId String?
+  actorId     String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, sourceJobId])
+  @@index([createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([kind, createdAt(sort: Desc)])
 }

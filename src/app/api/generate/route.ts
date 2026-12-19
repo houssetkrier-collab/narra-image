@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { GenerationStatus, type Prisma } from "@prisma/client";
 
 import { db } from "@/lib/db";
+import { assertUserGenerationAllowed } from "@/lib/risk/engine";
+import { isRiskEnforcementError } from "@/lib/risk/contracts";
 import { imageAvailabilityInclude } from "@/lib/storage/image-availability";
 import { canonicalizeManagedImageUrl } from "@/lib/app-origins";
 import { getEnv } from "@/lib/env";
@@ -26,9 +28,9 @@ import {
   getGenerationErrorDefinition,
   normalizeProviderModels,
 } from "@/lib/generation/contracts";
-import { parseGenerateRequest } from "@/lib/generation/parse-generate-request";
+import { orderReferences, parseGenerateRequest } from "@/lib/generation/parse-generate-request";
 import { ApiRateLimitError } from "@/lib/api-errors";
-import { expireDirectImageJobs, getDirectImageRelay, newDirectImageTicket } from "@/lib/generation/direct-image-delivery";
+import { getDirectImageRelay, newDirectImageTicket } from "@/lib/generation/direct-image-delivery";
 import { supportsDirectImageDelivery } from "@/lib/generation/direct-image-options";
 import { reserveImageQuota } from "@/lib/generation/daily-image-quota";
 import { consumeWebGenerationRequest } from "@/lib/generation/web-rate-limit";
@@ -44,6 +46,7 @@ import {
 } from "@/lib/providers/built-in-provider";
 import { decryptProviderSecret, encryptProviderSecret } from "@/lib/providers/provider-secret";
 import { requireTurnstile } from "@/lib/auth/turnstile";
+import { readSession } from "@/lib/auth/session";
 import { getCurrentUserRecord, requireCurrentUserRecord } from "@/lib/server/current-user";
 import { checkGenerationInput, ModerationReferenceError } from "@/lib/moderation/check";
 import { getErrorMessage, jsonError, jsonOk } from "@/lib/server/http";
@@ -71,6 +74,23 @@ async function assertGenerationImageUrl(url: string) {
   await assertGenerationPublicHttpUrl(url, "参考图 URL");
 }
 
+async function getGenerationUser(canvasTransport: boolean) {
+  let authenticationError: unknown;
+  let user: Awaited<ReturnType<typeof getCurrentUserRecord>> = null;
+  try {
+    user = canvasTransport ? await getCurrentUserRecord() : await requireCurrentUserRecord();
+  } catch (error) {
+    authenticationError = error;
+  }
+  if (user) return user;
+  // The shared session loader hides banned users. Inspect a valid session here
+  // so this generation endpoint can still return the required ban-specific 403.
+  const session = await readSession();
+  if (session) await assertUserGenerationAllowed(session.userId);
+  if (authenticationError) throw authenticationError;
+  return null;
+}
+
 export async function POST(request: Request) {
   let jobId: string | null = null;
   const canvasTransport = request.headers.has(CANVAS_RUN_OPT_IN_HEADER);
@@ -91,7 +111,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const user = canvasTransport ? await getCurrentUserRecord() : await requireCurrentUserRecord();
+    const user = await getGenerationUser(canvasTransport);
     if (canvasTransport) await requireCanvasOwner({ getUser: async () => user });
     if (!user) throw new CanvasContractError("CANVAS_UNAUTHENTICATED");
     const body = await parseGenerateRequest(request);
@@ -114,6 +134,7 @@ export async function POST(request: Request) {
       if (reservation.kind === "replay") return canvasRunResponse(reservation.lookup);
       canvasPreparation = reservation.preparation;
     }
+    await assertUserGenerationAllowed(user.id);
     if (!consumeWebGenerationRequest(user.id)) {
       const response = jsonError("请求过于频繁，每分钟最多提交 5 次生成请求", 429);
       response.headers.set("Retry-After", "60");
@@ -188,7 +209,7 @@ export async function POST(request: Request) {
     const requiresReferenceModeration = body.providerMode === "built_in";
     const references = requiresReferenceModeration && (fileSourceImages.length > 0 || referenceUrls.length > 0)
       ? async () => {
-        const images: Buffer[] = fileSourceImages.map((image) => image.data);
+        const images: Buffer[] = [];
         for (const url of referenceUrls) {
           if (canvasInputs && isCanvasCanonicalDataUrl(url)) {
             images.push(Buffer.from(url.slice(url.indexOf(",") + 1), "base64"));
@@ -198,7 +219,7 @@ export async function POST(request: Request) {
           if (!image) throw new ModerationReferenceError("站内渠道只接受上传或站内参考图，请将链接图片下载后再上传");
           images.push(await readManagedImage(image));
         }
-        return images;
+        return orderReferences(body.referenceOrder, fileSourceImages.map((image) => image.data), images);
       }
       : undefined;
     const moderation = await checkGenerationInput({
@@ -245,14 +266,13 @@ export async function POST(request: Request) {
         }),
       ),
     );
-    const sourceImageUrls = canvasInputs?.sourceImageUrls ?? [...uploadedUrls, ...body.imageUrls];
+    const sourceImageUrls = canvasInputs?.sourceImageUrls ?? orderReferences(body.referenceOrder, uploadedUrls, body.imageUrls);
     const contractFields = generationContractWriteFields(
       env.WORKER_CONTRACTS_V1_ENABLED,
     );
 
     // 创建 PENDING 任务并预占生图次数。模型调用转交给 Go Worker，
     // 让请求链路保持短平快，也避免 Next 进程重启导致后台生成丢失。
-    if (relayConfig) await expireDirectImageJobs(user.id);
     const directTicket = relay ? newDirectImageTicket() : null;
     const preparation = canvasPreparation;
     const createJob = async (tx: Prisma.TransactionClient) => {
@@ -371,6 +391,11 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     await closeManagedImageReservation(outputReservation).catch(() => undefined);
+    if (isRiskEnforcementError(error)) {
+      const response = jsonError(error.message, error.status, error.code);
+      if (error.retryAfterSeconds !== null) response.headers.set("Retry-After", String(error.retryAfterSeconds));
+      return rejectPreparationResponse(response);
+    }
     if (canvasAttempt) {
       const knownRollback = error instanceof CanvasContractError || error instanceof ApiRateLimitError || error instanceof ImageStorageError || isCanvasTransactionRetryable(error);
       if (canvasCommitted || (canvasCommitAttempted && !knownRollback)

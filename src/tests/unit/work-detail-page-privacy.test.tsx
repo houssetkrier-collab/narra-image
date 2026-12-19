@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/db", () => ({
   db: {
-    generationImage: { findMany: mocks.findMany, findUnique: mocks.findUnique },
+    generationImage: { count: vi.fn(async () => 1), findMany: mocks.findMany, findUnique: mocks.findUnique },
     generatedVideo: { findUnique: mocks.findVideo },
   },
 }));

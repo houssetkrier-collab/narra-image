@@ -9,7 +9,7 @@ import {
   projectManagedImageUrl,
   resolveAppOriginFromHeaders,
 } from "@/lib/app-origins";
-import { getEnv } from "@/lib/env";
+import { getEnv, getOriginDefaults } from "@/lib/env";
 
 export type DomainSwitchTarget = {
   currentOrigin: string;
@@ -21,10 +21,7 @@ function readOriginEnv(): AppOriginEnv {
   try {
     return getEnv();
   } catch {
-    return {
-      APP_URL: process.env.APP_URL || "http://localhost:3000",
-      APP_ALTERNATE_ORIGIN: process.env.APP_ALTERNATE_ORIGIN,
-    };
+    return getOriginDefaults();
   }
 }
 

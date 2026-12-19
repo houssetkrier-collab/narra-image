@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
+import { getAuditToken } from "@/lib/env";
 import { NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
 import { ensureIpLogTable } from "@/lib/server/ip-log";
 
 function isAuthorized(request: Request): boolean {
-  const expected = process.env.NARRA_AUDIT_TOKEN?.trim();
+  const expected = getAuditToken();
   if (!expected) return false;
   const provided = request.headers.get("x-audit-token")?.trim() ?? "";
   if (!provided) return false;

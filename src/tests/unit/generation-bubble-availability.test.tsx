@@ -6,6 +6,16 @@ import { GenerationBubble } from "@/components/create/parts/generation-bubble";
 import { conversationGeneration } from "./helpers/conversation-fixtures";
 
 describe("conversation image cleanup", () => {
+  it("直传仅部分成功时标明实际张数及未计费张数", () => {
+    const generation = conversationGeneration("direct", "conversation_a", {
+      images: [], count: 3, localOutputCount: 1,
+    });
+    render(<GenerationBubble generation={generation} onZoom={vi.fn()} onDownload={vi.fn()} onUseForEdit={vi.fn()} />);
+    expect(screen.getByText(/本地下载 · 1 张/)).toBeInTheDocument();
+    expect(screen.getByText("其余 2 张未计费")).toBeInTheDocument();
+    expect(screen.queryByText(/生成失败/)).toBeNull();
+  });
+
   it.each(["cleaned", "unavailable"] as const)("keeps a %s result and its prompt while blocking file actions", async (availability) => {
     const user = userEvent.setup();
     const generation = conversationGeneration("retained_job", "conversation_a", {

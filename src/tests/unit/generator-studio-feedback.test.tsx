@@ -249,6 +249,43 @@ describe("创作台反馈改进", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([["gpt-image-2", "auto"], ["gpt-image-2.6-sunburst", "max"]])(
+    "首次提交 %s 时使用支持的画质 %s", async (model, quality) => {
+      const user = userEvent.setup();
+      const { generateRequests } = mockGenerateFetch();
+      renderStudio({ channels: [{ id: "main", name: "主渠道", creditCost: 1, defaultModel: model, models: [model] }] });
+      await user.type(screen.getByPlaceholderText(/输入提示词生成图片/), "小猫");
+      await user.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() => expect(generateRequests).toHaveLength(1));
+      expect(JSON.parse(String(generateRequests[0].body))).toMatchObject({ model, quality, outputFormat: "png" });
+    },
+  );
+
+  it("图生图失败后重试时带上原参考图，顺序不变", async () => {
+    const user = userEvent.setup();
+    const { generateRequests } = mockGenerateFetch();
+    const urls = ["https://example.com/second.png", "https://example.com/first.png"];
+    renderConversationGeneration({ status: "failed", generationType: "image_to_image", sourceImageUrls: urls, images: [] });
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(generateRequests).toHaveLength(1));
+    const form = generateRequests[0].body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    expect(form.getAll("referenceImageUrls")).toEqual(urls);
+    expect(form.get("generationType")).toBe("image_to_image");
+    expect(form.get("quality")).toBe("auto");
+  });
+
+  it("图生图缺失参考图时不会自动改成文生图扣次", async () => {
+    const user = userEvent.setup();
+    const { generateRequests } = mockGenerateFetch();
+    renderConversationGeneration({
+      status: "failed", generationType: "image_to_image", sourceImageUrls: [], sourceImageUrl: null, images: [],
+    });
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(screen.getByText(/原参考图已不可用/)).toBeInTheDocument();
+    expect(generateRequests).toHaveLength(0);
+  });
+
   it("支持把图片拖入输入区作为参考图", () => {
     renderStudio();
 

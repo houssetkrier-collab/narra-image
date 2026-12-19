@@ -15,37 +15,20 @@ vi.mock("next/navigation", () => ({
   }),
 }));
 
-vi.mock("motion/react", () => ({
-  AnimatePresence: ({ children }: { children: ReactNode }) => <>{children}</>,
-  motion: {
-    article: ({
-      animate: _animate,
-      children,
-      initial: _initial,
-      transition: _transition,
-      ...props
-    }: {
-      animate?: unknown;
-      children?: ReactNode;
-      initial?: unknown;
-      transition?: unknown;
-      [key: string]: unknown;
-    }) => <article {...props}>{children}</article>,
-    div: ({
-      animate: _animate,
-      children,
-      initial: _initial,
-      transition: _transition,
-      ...props
-    }: {
-      animate?: unknown;
-      children?: ReactNode;
-      initial?: unknown;
-      transition?: unknown;
-      [key: string]: unknown;
-    }) => <div {...props}>{children}</div>,
-  },
-}));
+vi.mock("motion/react", () => {
+  function staticProps(props: Record<string, unknown>) {
+    const result = { ...props };
+    for (const key of ["animate", "initial", "transition", "exit", "onAnimationComplete"]) delete result[key];
+    return result;
+  }
+  return {
+    AnimatePresence: ({ children }: { children: ReactNode }) => <>{children}</>,
+    motion: {
+      article: (props: Record<string, unknown>) => <article {...staticProps(props)} />,
+      div: (props: Record<string, unknown>) => <div {...staticProps(props)} />,
+    },
+  };
+});
 
 afterEach(() => { vi.unstubAllGlobals(); });
 

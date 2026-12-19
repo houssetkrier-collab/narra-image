@@ -178,6 +178,7 @@ describe("创作台：失败重试 / 取消生成 入口", () => {
       replaceGenerationId?: string;
     };
     expect(body.replaceGenerationId).toBe("job_failed");
+    expect(body).toMatchObject({ model: "gpt-image-2", quality: "auto" });
     expect(screen.queryByText(/生成失败：渠道暂时不可用/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "取消生成" })).toBeInTheDocument();
     expect(container.querySelectorAll(".generation-bubble")).toHaveLength(1);

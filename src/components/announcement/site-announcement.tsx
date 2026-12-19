@@ -272,29 +272,26 @@ export function AnnouncementModalView({
 
 export function SiteAnnouncement() {
   const pathname = usePathname();
-  const isAdminRoute = pathname?.startsWith("/admin") ?? false;
+  if (pathname?.startsWith("/admin")) return null;
+  return <PublicAnnouncement pathname={pathname} />;
+}
 
+function PublicAnnouncement({ pathname }: { pathname: string | null }) {
   const [announcement, setAnnouncement] = useState<SiteAnnouncementConfigDTO | null>(null);
   const [bannerVisible, setBannerVisible] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
 
   useEffect(() => {
-    if (isAdminRoute) {
-      setBannerVisible(false);
-      setModalVisible(false);
-      return;
-    }
-
-    let cancelled = false;
+    const controller = new AbortController();
 
     async function loadAnnouncement() {
       try {
-        const response = await fetch("/api/announcement", { cache: "no-store" });
+        const response = await fetch("/api/announcement", { cache: "no-store", signal: controller.signal });
         if (!response.ok) return;
         const payload = (await response.json()) as {
           data?: SiteAnnouncementConfigDTO | null;
         };
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         const next = payload.data ?? null;
         if (!next || !isAnnouncementActive(next)) {
           setAnnouncement(null);
@@ -321,11 +318,11 @@ export function SiteAnnouncement() {
 
     void loadAnnouncement();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [isAdminRoute, pathname]);
+  }, [pathname]);
 
-  if (isAdminRoute || !announcement || !isAnnouncementActive(announcement)) {
+  if (!announcement || !isAnnouncementActive(announcement)) {
     return null;
   }
 
