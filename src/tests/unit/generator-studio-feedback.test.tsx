@@ -249,6 +249,22 @@ describe("创作台反馈改进", () => {
     vi.unstubAllGlobals();
   });
 
+  it("默认选中 gpt-image-2.6-sunburst、最高画质 max 与 4K 竖屏 2160x3840", async () => {
+    const user = userEvent.setup();
+    const { generateRequests } = mockGenerateFetch();
+    renderStudio({ channels: [] });
+    expect(screen.getByRole("combobox", { name: "尺寸" })).toHaveValue("2160x3840");
+    await user.type(screen.getByPlaceholderText(/输入提示词生成图片/), "海边夕阳");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(generateRequests).toHaveLength(1));
+    expect(JSON.parse(String(generateRequests[0].body))).toMatchObject({
+      model: "gpt-image-2.6-sunburst",
+      quality: "max",
+      size: "2160x3840",
+      outputFormat: "png",
+    });
+  });
+
   it.each([["gpt-image-2", "auto"], ["gpt-image-2.6-sunburst", "max"]])(
     "首次提交 %s 时使用支持的画质 %s", async (model, quality) => {
       const user = userEvent.setup();
@@ -257,7 +273,7 @@ describe("创作台反馈改进", () => {
       await user.type(screen.getByPlaceholderText(/输入提示词生成图片/), "小猫");
       await user.click(screen.getByRole("button", { name: "发送" }));
       await waitFor(() => expect(generateRequests).toHaveLength(1));
-      expect(JSON.parse(String(generateRequests[0].body))).toMatchObject({ model, quality, outputFormat: "png" });
+      expect(JSON.parse(String(generateRequests[0].body))).toMatchObject({ model, quality, size: "2160x3840", outputFormat: "png" });
     },
   );
 
@@ -273,6 +289,7 @@ describe("创作台反馈改进", () => {
     expect(form.getAll("referenceImageUrls")).toEqual(urls);
     expect(form.get("generationType")).toBe("image_to_image");
     expect(form.get("quality")).toBe("auto");
+    expect(form.get("size")).toBe("2160x3840");
   });
 
   it("图生图缺失参考图时不会自动改成文生图扣次", async () => {

@@ -212,7 +212,7 @@ describe("mounted studio canvas integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "创作第一张图片" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "创作提示词" }), { target: { value: "Canvas draft only" } });
     const generation = controller.getSnapshot().active!.scene.nodes.find((node) => node.kind === "generation")!;
-    expect(generation.parameters).toMatchObject({ model: "image-account-default", providerMode: "built_in", channelId: "channel-account", size: "auto", count: 1 });
+    expect(generation.parameters).toMatchObject({ model: "image-account-default", providerMode: "built_in", channelId: "channel-account", size: "2160x3840", count: 1 });
     act(() => controller.selectNode(first, generation.id));
     switchMode("对话");
     expect(composer()).toHaveValue("Unsent chat and its reference");

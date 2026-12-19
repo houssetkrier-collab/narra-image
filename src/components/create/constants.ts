@@ -3,8 +3,13 @@ import type {
   GenerationModeration,
   GenerationOutputFormat,
   GenerationQuality,
+  GenerationSizeToken,
 } from "@/lib/types";
 import type { SizeOption } from "./types";
+
+export const DEFAULT_STUDIO_MODEL = "gpt-image-2.6-sunburst";
+export const DEFAULT_STUDIO_SIZE: GenerationSizeToken = "2160x3840";
+export const DEFAULT_STUDIO_QUALITY: GenerationQuality = "max";
 
 export const SIZE_OPTIONS: SizeOption[] = [
   { detail: "模型决定", label: "自动", value: "auto" },

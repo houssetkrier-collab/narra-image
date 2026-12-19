@@ -41,7 +41,12 @@ import { useStudioMode, type StudioMode } from "./hooks/use-studio-mode";
 import { useStudioJobs } from "./hooks/use-studio-jobs";
 import { useReferenceImages } from "./hooks/use-reference-images";
 import { useSessions } from "./hooks/use-sessions";
-import { MAX_REFERENCE_IMAGES } from "./constants";
+import {
+  DEFAULT_STUDIO_MODEL,
+  DEFAULT_STUDIO_QUALITY,
+  DEFAULT_STUDIO_SIZE,
+  MAX_REFERENCE_IMAGES,
+} from "./constants";
 import { ChatPane } from "./parts/chat-pane";
 import { CanvasLazyPane } from "./parts/canvas-lazy-pane";
 import { CanvasRuntimeDialog } from "./parts/canvas-runtime-dialog";
@@ -193,23 +198,23 @@ function StudioWorkspace({
     [channels, selectedChannelId],
   );
   const [imageDelivery, setImageDelivery] = useState<ImageDeliveryMode>("site");
-  const [model, setModel] = useState(selectedChannel?.defaultModel || "gpt-image-2");
+  const [model, setModel] = useState(selectedChannel?.defaultModel || DEFAULT_STUDIO_MODEL);
   const [providerMode, setProviderMode] = useState<ProviderSelectionMode>("built_in");
   const [customProvider, setCustomProvider] = useState<CustomProviderDraft>(() => ({
     apiKey: "",
     baseUrl: savedProvider?.baseUrl ?? "https://api.openai.com/v1",
     label: savedProvider?.label ?? "我的 API",
-    model: savedProvider?.model ?? selectedChannel?.defaultModel ?? "gpt-image-2",
+    model: savedProvider?.model ?? selectedChannel?.defaultModel ?? DEFAULT_STUDIO_MODEL,
     models: savedProvider?.models ?? [],
     remember: Boolean(savedProvider),
   }));
   const [customProviderProbePending, setCustomProviderProbePending] = useState(false);
   const [customProviderProbeMessage, setCustomProviderProbeMessage] = useState<string | null>(null);
-  const [size, setSize] = useState<GenerationSizeToken>("auto");
+  const [size, setSize] = useState<GenerationSizeToken>(DEFAULT_STUDIO_SIZE);
   const [customSizeMode, setCustomSizeMode] = useState(false);
   const [customWidth, setCustomWidth] = useState("2048");
   const [customHeight, setCustomHeight] = useState("2048");
-  const [preferredQuality, setQuality] = useState<GenerationQuality>("max");
+  const [preferredQuality, setQuality] = useState<GenerationQuality>(DEFAULT_STUDIO_QUALITY);
   const [preferredFormat, setOutputFormat] = useState<GenerationOutputFormat>("png");
   const [outputCompression, setOutputCompression] = useState(100);
   const [moderation, setModeration] = useState<GenerationModeration>("auto");
@@ -298,10 +303,15 @@ function StudioWorkspace({
   const { registerConversation: registerConversationJob, getJob, updateJob, canvasJobs } = useStudioJobs({
     ownerId, onConversationUpdate: handleConversationJobUpdate,
   });
-  const defaultCanvasParameters = useMemo(() => canvasGenerationParametersSchema.parse({
-    model: channels[0]?.defaultModel || "gpt-image-2",
-    channelId: channels[0]?.id ?? null,
-  }), [channels]);
+  const defaultCanvasParameters = useMemo(() => {
+    const defaultCanvasModel = channels[0]?.defaultModel || DEFAULT_STUDIO_MODEL;
+    return canvasGenerationParametersSchema.parse({
+      model: defaultCanvasModel,
+      channelId: channels[0]?.id ?? null,
+      size: DEFAULT_STUDIO_SIZE,
+      quality: supportsAdvancedImageOutput(defaultCanvasModel) ? DEFAULT_STUDIO_QUALITY : "auto",
+    });
+  }, [channels]);
   const canvasRuntime = useCanvasRuntimeLease({ ownerId, enabled: canvasEnabled, readOnly: canvasReadOnly, savedProvider, turnstile });
   const { controller: canvasController, snapshot: canvasSnapshot } = useCanvasDocuments({
     ownerId, enabled: canvasEnabled, readOnly: canvasReadOnly,

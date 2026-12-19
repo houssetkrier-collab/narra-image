@@ -244,7 +244,7 @@ describe("studio captured chat command ownership", () => {
     await user.click(screen.getByRole("button", { name: "高级设置" }));
     await user.click(screen.getAllByRole("button", { name: "自填 API" })[0]);
     expect(screen.getAllByLabelText("第三方 API Key")[0]).toHaveValue("");
-    expect(screen.getAllByLabelText("第三方模型")[0]).toHaveValue("gpt-image-2");
+    expect(screen.getAllByLabelText("第三方模型")[0]).toHaveValue("gpt-image-2.6-sunburst");
     expect(screen.queryByText("已拉取 1 个模型")).toBeNull();
   });
 
